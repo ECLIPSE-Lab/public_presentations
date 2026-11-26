@@ -1,4 +1,19 @@
 ---
+# How this deck works
+# - Every <div class="xp" data-xp="NAME"> is an interactive explainer. xp/main.js mounts it when its slide shows.
+# - The widget code is in xp/*.js (no external libraries; the deck runs offline). Test page: xp/dev.html?w=NAME.
+# - All explainers use real, openly licensed EM data (xp/data/*.json): the four HAADF-STEM images of Week 5
+#   (one oxide interface, STEM-Bank-26). xp/data/columns.json is the Week 5 column table. xp/prep/make_patches.py cuts
+#   one 16 x 16 patch for every candidate; xp/prep/make_nets.py trains every network (NumPy, xp/prep/nn_np.py).
+# - `data-station="k"` on a slide draws the red-line rail (six stations, xp/redline.js) at the top right.
+# - Timing plan (90 min, 55 slides on the main path): opening 0-5 (3 slides), Neuron 5-16 (6), Network 16-31 (9),
+#   Backprop 31-47 (9), Train 47-63 (10), Validate 63-74 (7), Features 74-85 (7), wrap-up 85-89 (4).
+#   Guide: an explainer slide 3 min, a derivation 2 min, a figure or table 1.5 min, a checkpoint 2-3 min.
+# - If you are late, skip (each is self-contained and its notes say so): "A network is a learned feature map plus a
+#   linear classifier", "Autograd does the same bookkeeping", "Optimiser and normalisation: the defaults",
+#   "Weight decay makes the weights readable". That saves about 6 min. Backup slides after "Continue".
+# - The static figures img/fig_*.png and img/kpi_*.png come from xp/prep/make_figs.py (real data). The notes quote its
+#   printed numbers and the numbers that xp/prep/make_nets.py prints.
 title: |-
   Data Science for Electron Microscopy<br>
   Week 6: Neural networks & backpropagation
@@ -9,6 +24,11 @@ author:
   - Institute of Micro- and Nanostructure Research
 bibliography: ref.bib
 csl: custom.csl
+resources:
+  - xp/*.js
+  - xp/*.css
+  - xp/dev.html
+  - xp/data/*.json
 execute:
   eval: false
   echo: true
@@ -19,7 +39,9 @@ format:
     height: 1080
     template-partials:
     - title-slide.html
-    css: custom.css
+    css:
+    - custom.css
+    - xp/xp.css
     theme: custom.scss
     slide-number: c/t
     logo: eclipse_logo_small.png
@@ -29,739 +51,1398 @@ format:
       side: left
       loadIcons: true
     footer: ©Philipp Pelz - FAU Erlangen-Nürnberg - Data Science for Electron Microscopy
+    include-after-body:
+      text: |
+        <script type="module" src="xp/main.js"></script>
 ---
 
-<!-- ===== §0. Recap + roadmap ===== -->
+## Three numbers you will understand today
 
-## Recap: where we left off
-
-:::: {.incremental}
-- **Week 5:** image → segmentation → `regionprops` / local-environment descriptors → trees, RF and GBM, validated with `GroupKFold` by image.
-- **Baseline ladder:** mean → linear/Ridge → RF/GBM → **neural network**. Each rung must beat the one below on the *same* honest split.
-- **Week 4:** training = minimising a loss, $\theta_{t+1} = \theta_t - \eta\,\nabla_\theta\hat{R}(\theta_t)$.
-- **Today's question:** what if the feature map $\boldsymbol\phi(\mathbf{x};\theta)$ itself is learned end-to-end by gradient descent — and how do we get its gradients?
-::::
-
-:::: {.notes}
-- Open by asking: in the Week 5 notebook, which descriptors did the random forest rank highest for the vacancy classifier? Use the answer as the bridge: "Last week *you* designed the features and the trees combined them. Today the network designs the features itself."
-- The one point to land: neural networks are not a different paradigm. They live entirely inside the ERM framework from Week 4 — same loss, same gradient descent update. What changes is the model family: we replace a fixed feature map + linear/tree model by a composition of learnable nonlinear maps.
-- Baseline ladder: say explicitly that every NN result in this course (notebook, miniproject) is reported next to the RF/GBM number from Week 5 on the same GroupKFold split. If the NN does not beat it, you report that honestly and use the simpler model.
-- Misconception to preempt: "neural networks are magical and hard to understand." A single neuron is a dot product plus an activation. An MLP is a chain of those. Backprop is the chain rule, organised. Today we build all three by hand.
-- Pacing note: this recap slide is a bridge, not a lecture — 2 minutes maximum.
-- Transition: "Here is the map for today."
-::::
-
-## Road map and learning outcomes
-
-:::: {.columns}
-::: {.column width="50%"}
-**Road map (≈90 min)**
-
-1. Hand-crafted vs learned features (Hall–Petch)
-2. Perceptron, XOR, the dense layer
-3. Activations, softmax & cross-entropy, vanishing gradients
-4. **Autograd & backprop** — worked 2-layer example, gradient check
-5. **Initialisation** (Xavier/He) & **normalisation** (batch/layer/group)
-6. **Diagnostics:** loss curves, LR finder, overfit-one-batch
-7. Regularisation, baseline ladder, when *not* to use a NN
+::: {.claim}
+Week 5: we designed the descriptors by hand, and a forest reached 84 % on a new image. Today the model learns its own features. Same specimen, same folds.
 :::
-::: {.column width="50%"}
-**After today you can …**
 
-- write an MLP forward pass in matrix form and count its parameters;
-- match output activation and loss;
-- **backprop by hand** through a small network and verify with autograd + finite differences;
-- explain vanishing/exploding gradients and the fixes (ReLU, init, normalisation);
-- diagnose a run from its loss curves;
-- justify a NN only if it beats RF/GBM on the same split.
+::: {.kpi-row}
+::: {.kpi .fragment}
+[84 %]{.big}
 
-**Self-study:** `notebooks/week06_tiny_mlp.ipynb`
+![](img/kpi_table.png){.kpi-img fig-alt="Three bars: logistic regression 75 percent, random forest 84 percent, network 84 percent on a new image"}
+
+[a network on the six descriptors of Week 5: equal to the forest, not better]{.lbl}
+
+[→ Acts 1 + 2 · Neuron, Network]{.act-tag}
 :::
-::::
+::: {.kpi .fragment}
+[94 %]{.big}
 
-:::: {.notes}
-- Orientation only — 2 minutes. Point at the two anchors: (1) the Hall–Petch comparison at the start and (2) the worked backprop example in block 4. Those are the two things students should be able to reproduce on paper at the exam — expect a small hand-backprop question (2-layer ReLU network, a handful of numbers).
-- Outcomes on init / normalisation / diagnostics are the practical survival skills: most "my network does not learn" questions in the miniproject are answered by init, normalisation, learning rate, or a bug that the overfit-one-batch test would have caught.
-- Misconception to preempt: "if the training loss goes down, everything is fine." Validation curves and the baseline ladder decide.
-- Forward link: Week 7 adds spatial structure (convolution) on top of today's MLP skeleton; everything about backprop, init, normalisation and diagnostics carries over unchanged.
-- **Timing plan (90 min, lecture path):**
-  - 0–5: recap + road map (2 slides)
-  - 5–9: hand-crafted vs learned features (Hall–Petch, fixed → learned) (2)
-  - 9–19: perceptron, XOR, dense layer, why nonlinearity (4)
-  - 19–27: activations, softmax + CE, vanishing gradients, training = ERM (4)
-  - 27–53: backprop block — why backprop, chain rule, graph, forward vs reverse, worked example 1–3, delta recursion, PyTorch, gradient check (10) — the core, do not rush
-  - 53–65: exploding gradients, initialisation (2 slides + simulation), normalisation (5)
-  - 65–74: loss curves, LR finder, sanity checks, overfitting/dropout (4)
-  - 74–80: baseline ladder, when not to use a NN, training recipe (3)
-  - 80–85: notebook, summary, must-know, next week (4)
-  - 85–90: slack / questions (the slide-time estimate is ≈67 min; the rest is budgeted for board work: worked example, variance argument, loss-curve quiz)
-- Backup slides after the "Continue" slide (information bottleneck, ADALINE, hierarchical features, historical activations, early-stopping curve, complete hardness example) are for questions only.
-- Transition: "Start with the question every EM materials scientist faces: how do you turn a microstructure measurement into a number that predicts a property?"
-::::
+![](img/kpi_pixels.png){.kpi-img fig-alt="A 16 by 16 pixel patch around an atom column, and two bars: 84 percent with six descriptors, 94 percent with 256 pixels"}
 
-<!-- ===== §1. From hand-crafted metrics to learned features ===== -->
+[a network on 256 raw pixels around each candidate, with no hand-made descriptor]{.lbl}
 
-## Hall–Petch: hand-crafted vs learned features
-
-![Left: linear regression on the hand-crafted $1/\sqrt{d}$ feature achieves $R^2\approx0.91$ (225 training samples). Right: a small MLP on raw grain size $d$ only reaches $R^2\approx0.65$ — with limited data, domain knowledge still wins over learned features.](img/hall_petch_motivation.png){width="72%"}
-
-- $H = H_0 + k\,d^{-1/2}$: the engineer supplies $\phi(d) = d^{-1/2}$. With many interacting inputs (composition, $T_\text{proc}$, cooling rate) the right $\phi$ is unknown — a network learns it from data.
-
-:::: {.notes}
-- The Hall–Petch story is the perfect opener: the hand-crafted feature is known and correct (so we can establish the baseline), and adding more features makes hand-engineering intractable.
-- Walk through the two panels. Left: "We told the model the functional form. Result: $R^2 \approx 0.91$ with 225 training points." Right: "We gave the model raw $d$ and let it find the transformation. The small MLP reaches $R^2 \approx 0.65$ — it is learning, but domain knowledge still wins at this sample size."
-- The one point to land: feature engineering is the hidden work in classical ML. Networks move that work from the human to the optimiser — trading expert effort for data. Neither is always better.
-- Misconception to preempt: "a deep network always beats hand-crafted features." It does not — especially when $N$ is small. When the domain knowledge is correct, embed it. Use learned features when the physics is unclear or multi-factorial.
-- EM anchor: EELS near-edge fine structure, EBSD texture, EDS compositional interactions — cases where the correct feature transformation is not analytically known. That is where networks earn their place.
-- Optional (backup slide): the information-bottleneck argument — a 10⁶-pixel micrograph collapsed to one ASTM grain-size number [@sandfeld_materials_data_science].
-- Transition: "Let's state the change precisely."
-::::
-
-## From fixed to learned feature maps
-
-- **Fixed basis** (up to Week 5): $\hat{y} = \sum_j w_j\,\phi_j(\mathbf{x})$ — Fourier, polynomial, $1/\sqrt{d}$, `regionprops`; only $w_j$ is learned.
-- **Neural network:** $\phi_j(\mathbf{x};\theta)$ is learnable. The architecture decides which features are easy to learn; training finds them.
-
-> Hand-crafted features encode what the engineer *knows*. Learned features encode what the data *contains*.
-
-:::: {.notes}
-- Connect to the basis-function material students may know: Fourier series, polynomial regression. All of these are fixed-basis models. Neural networks generalise this by making the basis itself learnable.
-- The one point to land: the transition from fixed to learned features is the single biggest conceptual leap in modern ML. Everything else — architecture choices, training tricks — is an engineering consequence.
-- Misconception to preempt: "learned features are always better." They require more data, more compute, and more validation discipline. In data-sparse EM regimes (N < 100 specimens), domain-knowledge features are often superior.
-- EM anchor: a physicist fitting EELS edges uses a hand-crafted basis (atomic cross-sections). A network would learn basis functions from thousands of labelled spectra.
-- Transition: "Build from the ground up. The atom of every neural network is a single neuron."
-::::
-
-<!-- ===== §2. Perceptron, XOR, dense layer ===== -->
-
-## The perceptron: one neuron, one hyperplane
-
-:::: {.columns}
-::: {.column width="55%"}
-![A single perceptron: inputs $x_i$ weighted by $w_i$, bias $b$ added, sum passed through an activation $\sigma$.](img/perceptron_diagram.png){width="100%"}
+[→ Acts 3 to 5 · Backprop, Train, Validate]{.act-tag}
 :::
-::: {.column width="45%"}
-- $a = \sigma(\mathbf{w}^\top\mathbf{x} + b)$
-- Boundary $z = \mathbf{w}^\top\mathbf{x} + b = 0$ is a **hyperplane** (a line in 2-D).
-- Trained with gradient descent on a loss, this is Week 4's linear / logistic regression.
-- **One neuron = one straight line.** It cannot curve.
+::: {.kpi .fragment}
+[96 → 9 %]{.big}
+
+![](img/kpi_rotation.png){.kpi-img fig-alt="Accuracy against the rotation of the test image: it falls from 96 percent to below 30 percent at 20 degrees"}
+
+[the same pixel network when the test image is rotated by 20°]{.lbl}
+
+[→ Act 6 · Features]{.act-tag}
 :::
-::::
-
-:::: {.notes}
-- Draw this on the board while talking through it: weighted sum, bias as the threshold, then a nonlinear activation. Then draw two axes $x_1, x_2$, two classes, and the boundary line $w_1x_1 + w_2x_2 + b = 0$.
-- Keep this short: students saw linear models in Week 4. The neuron with identity activation + MSE is linear regression (historically ADALINE, 1960 — backup slide); with sigmoid + BCE it is logistic regression.
-- Misconception to preempt: "the bias is optional." Without bias all boundaries pass through the origin.
-- Misconception to preempt: "the perceptron always converges." The Perceptron Convergence Theorem only holds for linearly separable data.
-- EM anchor: classify "pore" vs "grain" pixels in a BSE image from two features (contrast, local std). If the classes overlap in a curved way, no single threshold line works.
-- Transition: "Where exactly does one line fail?"
-::::
-
-## XOR: why a hidden layer is needed
-
-:::: {.columns}
-::: {.column width="50%"}
-![AND-like data: one line separates the classes. XOR: no single line can.](img/xor_limit.png){width="100%"}
 :::
-::: {.column width="50%"}
-![An MLP with hidden layers learns a curved boundary that classifies all four XOR quadrants.](img/mlp_xor_boundary.png){width="100%"}
+
+::: {.notes}
+- Open with the promise of last week. The last slide of Week 5 said: next week the model learns its own features, and it must beat the ladder on the same leave-one-image-out folds. Today we test that.
+- Do not explain the numbers now. Say: "By the end you can explain each of them." Come back to them on the summary slide.
+- 84 %: a network with one hidden layer of 32 units, on the same six invariant descriptors as the forest of Week 5. On a new image it gets 83.9 %. The forest got 84.0 %. Logistic regression gets 74.5 %. So the hidden layer helps, and the network reaches the forest. It does not beat it.
+- 94 %: now the input is not the descriptor table. It is a patch of 16 × 16 pixels around each candidate, 0.9 nm wide. A network with 18 627 parameters gets 94.1 % on a new image. No `psi4`, no `I_rel`, no neighbour search.
+- 96 → 9 %: the same network with a weight decay, trained on images A, C and D and tested on image B. With the image as recorded it gets 96.0 %. When we rotate the test patches by 20°, it gets 9.3 %. That is below the majority class. The six descriptors of Week 5 do not change at all under a rotation.
+- The three numbers are the plot of today: a network is a strong function fitter; the input decides most of the result; and a plain network has no built-in knowledge of the physics.
+- The pictures come from xp/prep/make_figs.py, from the same stored results as the explainers.
 :::
-::::
 
-- The hidden layer **warps** the input space into learned features where a final *linear* boundary suffices.
+## Today's red line: from one neuron to a network you can trust
 
-:::: {.notes}
-- Left figure first: ask the room "Can you draw a straight line that puts blue dots on one side and red triangles on the other?" Nobody can — that is a mathematical impossibility for a linear classifier, not a training failure.
-- Right figure: the curved boundary is not drawn by a single neuron; it emerges from combining linear thresholds separated by nonlinear activations. A 2→2→1 network already suffices [@goodfellow2016deep].
-- The one point to land: hidden layers are feature engineers that adapt to the data; the last layer is just a linear classifier on those features. True for every MLP and every CNN.
-- Misconception to preempt: "XOR is a toy problem." Curved or multi-connected decision boundaries are everywhere in microstructure classification — three-phase alloys, EBSD orientation classes, defect vs clean regions in HAADF.
-- Misconception to preempt: "more neurons always help." More capacity also means more overfitting risk; validation decides.
-- Transition: "Now write the layer down as a matrix multiply."
-::::
-
-## The dense layer: matrix view and parameter count
-
-:::: {.columns}
-::: {.column width="45%"}
-![An MLP: hidden layers learn internal representations; the output layer is a linear map on them.](img/mlp_architecture.png){width="100%"}
+::: {.xp data-xp="redline"}
 :::
-::: {.column width="55%"}
-$$\mathbf{z} = W\mathbf{x} + \mathbf{b}, \qquad \mathbf{a} = \sigma(\mathbf{z})$$
 
-- $W \in \mathbb{R}^{M \times D}$, $\mathbf{b} \in \mathbb{R}^M$. Batch: $A = \sigma(WX + \mathbf{b})$, bias broadcasts.
-- **Parameters:** $M(D+1)$. Example: $D=20$, $M=64$ → 1,344.
+::: {.notes}
+- This is the map of the lecture. Six stations, each one question. The rail at the top right of every slide shows where we are.
+- 1 Neuron: a weighted sum and a non-linear function. This is the logistic regression of Week 4. One neuron draws one straight line.
+- 2 Network: many neurons in a layer, layers in a row. The non-linearity between the layers is essential. The hidden units are learned features.
+- 3 Backprop: the network has thousands of parameters, and gradient descent needs the derivative of the loss for each one. Backpropagation gives all of them for the price of about one more pass.
+- 4 Train: the training loop, the learning rate, the scale of the inputs and of the first weights. How to read a loss curve.
+- 5 Validate: a network can learn the training rows by heart. Early stopping and weight decay. Then the ladder of Week 5, on the same folds.
+- 6 Features: look into the first layer. Then rotate and shift the test image, and see what the network did not learn.
+- The dashed arrow: when the model is brittle, more epochs do not help. Go back to the input and to the architecture. That is the bridge to Week 7.
+- Learning outcomes (one per station): (1) write a neuron as a formula and derive its loss and gradient; (2) explain why a non-linearity is necessary, count the parameters of a network, and match output and loss; (3) run backpropagation by hand for a small network and state its cost; (4) diagnose a loss curve and choose learning rate, initialisation and input scaling; (5) detect overfitting, apply early stopping and weight decay, and compare models on identical grouped folds; (6) explain what the first layer learned and why a plain network has no invariance.
 :::
-::::
 
-:::: {.notes}
-- Walk the diagram left to right: input layer (no computation), hidden layers (dot product + bias + activation for every neuron), output layer (final linear combination).
-- Name shapes slowly: x is D by 1, W is M by D, output is M by 1. D=20, M=64 gives 1280 weights + 64 biases = 1344.
-- The one point to land: dense means every input can affect every output. Powerful but expensive — for images this leads to billions of parameters (which motivates CNNs in Week 7).
-- Misconception to preempt: "the batch size N affects the number of parameters." It does not.
-- EM anchor: 20 composition + process features, 20 → 64 → 64 → 1 has 1344 + 4160 + 65 ≈ 5569 parameters. With N=300 training samples, regularisation is needed.
-- Transition: "Why do we need the $\sigma$ at all?"
-::::
+## Same specimen, same candidates, a new input
 
-## Why non-linearity is non-negotiable
+![Image B of Week 5, with one candidate of each class. For every candidate we now have two inputs: the six invariant descriptors of Week 5, and a patch of 16 × 16 pixels (0.9 nm wide) around the fitted position. Data: STEM-Bank-26 [@hollyer2026stembank].](img/fig_inputs.png){width="100%" fig-alt="An atomic-resolution image with three marked windows, the three image patches, and the six descriptor values of each"}
 
-- Two purely linear layers:
-  $$W^{(2)}\bigl(W^{(1)}\mathbf{x}+\mathbf{b}^{(1)}\bigr)+\mathbf{b}^{(2)} = \underbrace{(W^{(2)}W^{(1)})}_{\tilde{W}}\mathbf{x}+\tilde{\mathbf{b}}$$
-- Any depth of linear layers = **one affine map**. Depth without nonlinearity is no depth at all — and XOR stays unsolvable.
-
-:::: {.notes}
-- Write $W^{(2)}W^{(1)} = \tilde{W}$ on the board. "No matter how many weights we have in two layers, they compose into a single weight matrix."
-- The one point to land: each nonlinearity creates a kink/threshold that lets the next layer represent structure that was not representable before.
-- Misconception to preempt: "I can stack 50 linear layers and get 50× better performance." The collapse algebra kills this — the most common conceptual error for newcomers.
-- Universal approximation: one wide enough hidden layer *with* a nonlinearity can approximate any continuous function; the limits of that promise come near the end. Hierarchical-feature intuition: backup slide.
-- Transition: "Which nonlinearity? A quick survey."
-::::
-
-<!-- ===== §3. Activations, outputs, vanishing gradients ===== -->
-
-## Activation functions: what to use where
-
-![Step, sigmoid, tanh, ReLU, Leaky ReLU. ReLU preserves the gradient for positive inputs; sigmoid and tanh saturate.](img/activation_functions.png){width="80%"}
-
-- **Hidden layers: ReLU** $\max(0,z)$ — gradient exactly 1 for $z>0$, cheap. Step: zero gradient, untrainable. Sigmoid $\sigma' \le 0.25$ and tanh saturate for $|z| \gtrsim 3$ — used at **outputs**, not inside.
-
-:::: {.notes}
-- Walk left to right. Step: the McCulloch–Pitts neuron — gradient zero everywhere, impossible to train by gradient descent. Sigmoid: smooth, $\sigma' = \sigma(1-\sigma) \le 0.25$, saturates. Tanh: zero-centred sigmoid, max gradient 1 at 0, same saturation. ReLU: identity above zero, zero below — does not saturate for positive inputs, the default since AlexNet (2012). Leaky ReLU: small negative slope against dying neurons.
-- The one point to land: hidden layers use ReLU; output uses identity (regression), sigmoid (binary) or softmax (multi-class).
-- Misconception to preempt: "sigmoid is a good default for hidden layers." It was in 1990; its saturation is what stalled deep networks until ~2012.
-- Details on step/sigmoid/tanh history: backup slide.
-- Transition: "The output layer deserves one more slide."
-::::
-
-## Output layer: softmax and matched losses
-
-- $K$ classes: $\hat{p}_k = e^{z_k} / \sum_j e^{z_j}$ — a probability vector. Cross-entropy $\mathcal{L} = -\sum_k y_k \log \hat{p}_k$; the output gradient is simply $\hat{\mathbf{p}} - \mathbf{y}$.
-
-| Task | Output activation | Loss |
-|---|---|---|
-| Regression | identity | MSE or MAE |
-| Binary classification | sigmoid | binary cross-entropy |
-| Multi-class | softmax | categorical cross-entropy |
-
-:::: {.notes}
-- Softmax generalises sigmoid to $K$ classes: outputs positive and summing to 1. Sigmoid per class would give independent outputs that can sum to more than 1.
-- The one point to land: output activation and loss must be matched. Softmax + CE gives the beautifully simple gradient $\hat p - y$ — the same "prediction minus target" as linear regression with MSE. We will see it again in the delta recursion.
-- Misconception to preempt: "I can use MSE with a softmax output." Possible, but the gradient landscape is poor.
-- EM anchor: phase classification with $K=4$ phases (ferrite, austenite, martensite, bainite): 4 output neurons + softmax, categorical CE, prediction = argmax.
-- Transition: "Why did sigmoid disappear from hidden layers? Vanishing gradients."
-::::
-
-## Vanishing gradients: why ReLU won
-
-:::: {.columns}
-::: {.column width="60%"}
-![Left: sigmoid gradient ≤ 0.25, ReLU gradient = 1 for $z>0$. Right: at depth 8 sigmoid gradients have shrunk by four orders of magnitude; ReLU gradients stay at full strength.](img/vanishing_gradient.png){width="100%"}
+::: {.claim}
+Input 1: *six numbers that we designed*. Input 2: *256 numbers that the detector measured*. The task and the folds are those of Week 5.
 :::
-::: {.column width="40%"}
-- The chain rule multiplies one $\sigma'$ per layer.
-- Sigmoid: $\le 0.25^8 \approx 2\times10^{-4}$ after 8 layers → early layers barely learn [@goodfellow2016deep].
-- ReLU: factor 1 for active units → depth becomes trainable.
+
+::: {.notes}
+- Purpose: recall the data set and introduce the second input. Everything today is computed from the four images of Week 5.
+- The data: four HAADF-STEM images of one cross-section, an oxide film on a LaAlO₃ substrate with an amorphous layer on top. STEM-Bank-26, licence CC BY 4.0. A column finder returns 2 266 intensity maxima; 1 934 have a clear label: 942 substrate columns, 685 film columns, 307 maxima of the noise in the amorphous layer ("no column").
+- The task is unchanged: classify each candidate. The validation is unchanged: leave one image out, four folds. So every number of today can be compared with the ladder of Week 5.
+- Input 1, the descriptor row: `I_rel`, `d1`, `d4`, `d_spread`, `n_near`, `psi4`. Each one took physics knowledge to design. They are invariant to shift, rotation, gain and offset.
+- Input 2, the patch: a square of 0.9 nm around the fitted position, sampled on 16 × 16 points with a step of 0.06 nm. The four images have different pixel sizes (4.7 to 15.5 pm), so we sample all of them on the same grid in nanometres. This is the rule "measure in nm, not in pixels" of Week 5.
+- Each patch is standardised with its own mean and its own standard deviation. So the gain and the offset of the detector are removed. We will come back to this step: it is one hand-made invariance that we keep.
+- Look at the three patches. The substrate patch shows the square lattice of the bright La columns. The film patch shows a denser, weaker lattice. The noise patch shows no lattice. A person can see the class in the patch. The question of today: can a model learn to see it, from 1 934 examples?
+- The one point to land: we change the input and the model, and nothing else. That is how you make a fair comparison.
 :::
-::::
 
-:::: {.notes}
-- Write on the board: $\partial \mathcal{L}/\partial W^{(1)} = \delta^{(L)} \cdot \sigma'(z^{(L-1)}) \cdot W^{(L)} \cdots \sigma'(z^{(1)}) \cdot W^{(2)}$. "Each factor $\sigma'$ is at most 0.25."
-- Read the right panel: at depth 8, sigmoid gradient $10^{-4}$, ReLU 1 — four orders of magnitude.
-- The one point to land: vanishing gradients are a structural consequence of activation derivatives below 1, not a precision issue. Historically this is why networks beyond ~5 layers were almost untrainable before 2012.
-- Misconception to preempt: "a smaller learning rate fixes vanishing gradients." It makes things worse. The fixes are ReLU, init, normalisation and residual connections (Week 7).
-- Transition: "We have the architecture. How does it learn? Same as Week 4."
-::::
+<!-- ===== Act 1. Neuron ===== -->
 
-<!-- ===== §4. Training, autograd and backprop ===== -->
+## {.act}
 
-## Training a network: the same ERM loop
-
-$$\hat{R}(\theta) = \frac{1}{N}\sum_{i=1}^{N} \mathcal{L}\!\bigl(f_\theta(\mathbf{x}_i),\, y_i\bigr), \qquad \theta \leftarrow \theta - \eta\,\nabla_\theta \hat{R}$$
-
-- $\theta$ = **all weights and biases of all layers**; $f_\theta$ is a composition of nonlinear maps; the loss surface is non-convex.
-- SGD / Adam as before — Adam at $\eta = 10^{-3}$ is the usual start.
-- The only new problem: computing $\nabla_\theta\hat{R}$ for $10^4$–$10^9$ parameters.
-
-:::: {.notes}
-- Emphasise continuity with Week 4: "The formula is identical. The only change is that $f_\theta$ is a few matrix multiplications and activations instead of one dot product."
-- Misconception to preempt: "we must find the global minimum." Gradient descent finds a local minimum; well-initialised networks find ones that generalise well. Plateaus and saddle points are the practical problem.
-- EM anchor: calling `optimizer.step()` in PyTorch executes this update once per mini-batch; for a typical miniproject dataset the loop runs thousands of times.
-- Transition: "So the challenge is the gradient. How do we get it cheaply?"
-::::
-
-## Why we need backpropagation
-
-| Method | Passes needed | Cost for $W$ params | Exact? |
-|---|:---:|:---:|:---:|
-| Finite differences | $W+1$ forward | $O(W^2)$ | no ($\epsilon$ error) |
-| Symbolic | — | expression swell | yes |
-| **Backprop (reverse AD)** | 1 forward + 1 backward | $O(W)$ | **yes** |
-
-- For $W = 10^6$: backprop is $\sim10^6\times$ cheaper [@rumelhart1986learning; @baydin2018automatic; @bishop2006pattern].
-- Finite differences keep one job: **checking** gradients (end of this block).
-
-:::: {.notes}
-- Make the cost argument concrete: $10^6$ weights, forward pass 1 ms. Finite differences: $10^6$ forward passes = 17 minutes *per gradient step*. Backprop: ~2–3 ms. That factor is why deep learning exists.
-- Finite differences formula for reference: $\partial\hat R/\partial\theta_j \approx [\hat R(\theta+\epsilon\mathbf{e}_j) - \hat R(\theta)]/\epsilon$ — one extra forward pass per parameter, each of cost $O(W)$, plus round-off error.
-- Symbolic differentiation gives exact formulas but the written-out derivative of a 10-layer net is enormous.
-- The one point to land: backprop is not an approximation and not a symbolic formula — it evaluates the chain rule on numbers, in the right order, reusing intermediate results.
-- Misconception to preempt: "autodiff is numerical differentiation." There is no $\epsilon$ and no truncation error.
-- EM anchor: gradient-based ptychography (Week 13): millions of object pixels, one scalar loss — exactly the case where reverse mode wins.
-- Transition: "Everything rests on the chain rule."
-::::
-
-## Chain rule: the only calculus you need
-
-- **Univariate:** $y = f(g(x)) \Rightarrow dy/dx = f'(g(x))\,g'(x)$.
-- **Multivariate:** $L$ depends on $x$ through $u_1,\dots,u_k$:
-  $$\frac{\partial L}{\partial x} = \sum_{i=1}^{k} \frac{\partial L}{\partial u_i}\,\frac{\partial u_i}{\partial x}$$
-  → **multiply along each path, sum over paths.**
-- **Vector form:** Jacobians compose by matrix multiplication.
-
-:::: {.notes}
-- Concrete example: $y = \sin(x^2)$, $dy/dx = \cos(x^2)\cdot 2x$.
-- The one point to land: "multiply along paths, sum over paths." A hidden unit feeds many units of the next layer — the sum over paths is exactly the $\sum_m w_{mk}\delta_m$ of the delta recursion.
-- Misconception to preempt: "I have to form the huge Jacobian." Never — only vector–Jacobian products $\mathbf{v}^T J$, which are cheap. That is what `backward()` computes.
-- Transition: "Now put these rules on a graph."
-::::
-
-## Autograd: backprop on the computational graph
-
-:::: {.columns}
-::: {.column width="58%"}
-![Computational graph for one neuron: forward pass (black, left to right) computes the loss; backward pass (red dashed, right to left) propagates gradients via the chain rule at each node.](img/autograd_graph.png){width="100%"}
+::: {.act-kicker}
+Act 1 · Neuron
 :::
-::: {.column width="42%"}
-- **Forward:** evaluate nodes left to right; **store** intermediates.
-- **Backward:** right to left, multiply the incoming gradient by each node's **local derivative**.
-- PyTorch/JAX build the graph as your code runs: `loss.backward()` fills `.grad`.
+::: {.act-question}
+What can one unit compute?
 :::
-::::
-
-:::: {.notes}
-- Walk through the graph. Forward: $x_1 \cdot w_1$, add $b$ → $z$, $\sigma$ → $a$, loss $\mathcal{L}$. Backward: gradient 1 at the loss; multiply by $\sigma'(z)$ at the activation; the add node passes through; at the multiply node, gradient w.r.t. $w_1$ = chain product × input $x_1$.
-- The one point to land: each node has a simple local derivative; the full gradient is the product of local derivatives from the output back to the weight. Exact, efficient, automatic.
-- Misconception to preempt: "backprop is only for neural networks." It is reverse-mode AD — it applies to any differentiable computation, including physics forward models (Weeks 12–13).
-- Extra reading: the SS25 autograd notebook (`data_science_for_em/_archive_ss25/01_intro/01_autograd.qmd`, now also the molab notebook `notebooks/unit01_tensors_autograd.py`) and the MFML Unit 4 backprop self-study.
-- Transition: "Why right to left, and not left to right?"
-::::
-
-## Forward mode vs reverse mode
-
-- **Forward mode:** one pass per *input* — efficient when #inputs ≪ #outputs.
-- **Reverse mode:** one pass per *output* — efficient when #outputs ≪ #inputs.
-- Training maps **$10^4$–$10^9$ parameters → one scalar loss** ⇒ reverse mode = **backpropagation**.
-- Price: **store all $\mathbf{z}^{(\ell)}, \mathbf{a}^{(\ell)}$** — memory, not compute, is the limit for large EM images.
-
-:::: {.notes}
-- Analogy: forward mode asks "if I wiggle this one input, how do all outputs move?"; reverse mode asks "for this one output, how much is each input to blame?". Training needs blame assignment for one loss.
-- The one point to land: backprop's cost is about 2–3× a forward pass, independent of the number of parameters; memory is proportional to the stored activations.
-- Misconception to preempt: "GPU out-of-memory means too many parameters." Usually it is the stored activations (batch × spatial size × channels). For 4k × 4k EM images activations dominate — hence patches/tiles and gradient checkpointing.
-- Transition: "Enough theory — let's do one by hand."
-::::
-
-## Worked example (1/3): the network and the forward pass
-
-:::: {.columns}
-::: {.column width="50%"}
-**Network:** 1 input → 2 ReLU hidden units → 1 linear output, squared loss.
-
-$$
-\begin{aligned}
-\mathbf{z}^{(1)} &= \mathbf{W}^{(1)}x + \mathbf{b}^{(1)}, &\quad \mathbf{a}^{(1)} &= \mathrm{ReLU}(\mathbf{z}^{(1)})\\
-\hat{y} &= \mathbf{w}^{(2)\top}\mathbf{a}^{(1)} + b^{(2)}, &\quad L &= \tfrac12(\hat{y}-y)^2
-\end{aligned}
-$$
-
-**Numbers:** $x = 1,\; y = 0.5$,
-$\mathbf{W}^{(1)} = \begin{pmatrix}2\\-1\end{pmatrix}$, $\mathbf{b}^{(1)} = \begin{pmatrix}-0.5\\0.5\end{pmatrix}$,
-$\mathbf{w}^{(2)} = \begin{pmatrix}1\\2\end{pmatrix}$, $b^{(2)} = 0$.
+::: {.xp data-xp="redline" data-focus="1"}
 :::
-::: {.column width="50%"}
-:::: {.incremental}
-- $\mathbf{z}^{(1)} = (2\cdot1-0.5,\; -1\cdot1+0.5) = (1.5,\,-0.5)$
-- $\mathbf{a}^{(1)} = \mathrm{ReLU}(\mathbf{z}^{(1)}) = (1.5,\; 0)$ ← unit 2 is **off**
-- $\hat{y} = 1\cdot1.5 + 2\cdot0 + 0 = 1.5$
-- $L = \tfrac12(1.5-0.5)^2 = 0.5$
-- **Store** $\mathbf{z}^{(1)}, \mathbf{a}^{(1)}, \hat y$ — the backward pass needs them.
-::::
+
+## A neuron is the logistic regression of Week 4 {data-station="1"}
+
+![One artificial neuron: a weighted sum of the inputs plus a bias, then a non-linear activation function.](img/fig_neuron.png){width="92%" fig-alt="Diagram: inputs with weights go into a sum, the sum goes through a sigmoid function, the output is a number between zero and one"}
+
+::: {.claim}
+$\hat y=\sigma(\mathbf w^\top\mathbf x+b)$ with $\sigma(z)=1/(1+e^{-z})$. $D$ weights and one bias: for six descriptors, *7 parameters*.
 :::
-::::
 
-:::: {.notes}
-- Do this on the board, live, with the class calling out numbers. It takes 3 minutes and is the most valuable 3 minutes of the lecture for the exam.
-- The one point to land: the forward pass is just evaluating the formula — but we write down every intermediate value, because each one reappears in the backward pass.
-- Misconception to preempt: "ReLU is not differentiable at 0, so backprop breaks." In practice $z=0$ exactly never happens with floating-point weights; frameworks use $\mathrm{ReLU}'(0) = 0$. Here we deliberately chose $z_2^{(1)} = -0.5$ to see what an inactive unit does.
-- Same numbers are used in the notebook gradient-check cell — students can verify by running it.
-- Transition: "Now we go backwards."
-::::
-
-## Worked example (2/3): the backward pass
-
-:::: {.incremental}
-- **Output:** $\delta^{(2)} = \dfrac{\partial L}{\partial \hat y} = \hat{y} - y = 1.0$
-- **Output-layer parameters:** $\dfrac{\partial L}{\partial \mathbf{w}^{(2)}} = \delta^{(2)}\,\mathbf{a}^{(1)} = (1.5,\; 0)$, $\quad\dfrac{\partial L}{\partial b^{(2)}} = \delta^{(2)} = 1.0$
-- **Into the hidden layer:** $\dfrac{\partial L}{\partial \mathbf{a}^{(1)}} = \mathbf{w}^{(2)}\,\delta^{(2)} = (1.0,\; 2.0)$
-- **Through ReLU:** $\boldsymbol{\delta}^{(1)} = \dfrac{\partial L}{\partial \mathbf{z}^{(1)}} = (1.0,\,2.0) \odot \mathrm{ReLU}'(\mathbf{z}^{(1)}) = (1.0,\,2.0)\odot(1,\,0) = (1.0,\; 0)$
-- **Hidden-layer parameters:** $\dfrac{\partial L}{\partial \mathbf{W}^{(1)}} = \boldsymbol{\delta}^{(1)}\,x = (1.0,\; 0)$, $\quad \dfrac{\partial L}{\partial \mathbf{b}^{(1)}} = \boldsymbol{\delta}^{(1)} = (1.0,\; 0)$
-- **GD step** ($\eta = 0.1$): $w^{(2)}_1: 1 \to 0.85$, $W^{(1)}_1: 2 \to 1.9$, $b^{(1)}_1: -0.5\to-0.6$; unit 2's incoming weights **do not move** this step.
-::::
-
-:::: {.notes}
-- Pattern to highlight on the board: every weight gradient is "(error signal arriving at the node) × (input that the weight multiplied in the forward pass)". That is why we stored the activations.
-- The one point to land: the inactive ReLU unit blocks the gradient — $\mathrm{ReLU}'=0$ — so its incoming weights get zero gradient for this sample. If a unit is inactive for *every* sample, it never recovers: a "dead ReLU".
-- Misconception to preempt: "the gradient w.r.t. $w^{(2)}_2$ is zero because $w^{(2)}_2$ is unimportant." No — it is zero because the activation it multiplies is zero for this sample. Gradients are per-sample; the mini-batch average mixes many samples.
-- Quick check with the class: after the GD step, recompute $\hat y$ ($z_1 = 1.9 - 0.6 = 1.3$, $\hat y = 0.85 \cdot 1.3 + 0 - 0.1 = 1.005$; with $b^{(2)} \to -0.1$). The loss dropped from 0.5 to about 0.13 — the step worked.
-- Transition: "Here is the same computation drawn on the graph."
-::::
-
-## Worked example (3/3): the whole thing on one graph
-
-![Forward values (black) and backward gradients (red) for the worked example. Each weight gradient = incoming error signal × stored forward input. The inactive ReLU unit ($z_2^{(1)}<0$) passes no gradient. Figure: `img/make_figures.py`.](img/backprop_worked_example.png){width="92%"}
-
-:::: {.notes}
-- Trace the red numbers right to left with a pointer: 1 at the loss, 1.0 at $\hat y$, split into 1.0 and 2.0 at the two activations, then the ReLU gate multiplies by 1 and 0.
-- The one point to land: backprop is local. Each node only needs its own local derivative and the gradient arriving from the right. That locality is what lets frameworks implement it for arbitrary code.
-- EM anchor: replace the ReLU nodes by an FFT, a probe multiplication and $|\cdot|^2$ and this is the graph of a ptychographic forward model (Week 13). The backward pass works identically.
-- Transition: "Now generalise the recipe to any depth."
-::::
-
-## The delta recursion and the backprop algorithm
-
-:::: {.columns}
-::: {.column width="60%"}
-1. **Forward:** $\mathbf{z}^{(\ell)} = \mathbf{W}^{(\ell)}\mathbf{a}^{(\ell-1)} + \mathbf{b}^{(\ell)}$, $\mathbf{a}^{(\ell)} = \sigma(\mathbf{z}^{(\ell)})$; store both ($\mathbf{a}^{(0)} = \mathbf{x}$).
-2. **Output delta:** $\boldsymbol{\delta}^{(L)} = \nabla_{\mathbf{a}^{(L)}}\mathcal{L} \odot \sigma'(\mathbf{z}^{(L)})$
-3. **Backward**, $\ell = L-1..1$:
-   $$\boldsymbol{\delta}^{(\ell)} = \sigma'(\mathbf{z}^{(\ell)}) \odot \bigl(\mathbf{W}^{(\ell+1)\top}\boldsymbol{\delta}^{(\ell+1)}\bigr)$$
-4. **Gradients:** $\nabla_{\mathbf{W}^{(\ell)}}\mathcal{L} = \boldsymbol{\delta}^{(\ell)}\mathbf{a}^{(\ell-1)\top}$, $\;\nabla_{\mathbf{b}^{(\ell)}}\mathcal{L} = \boldsymbol{\delta}^{(\ell)}$
+::: {.notes}
+- Purpose: show that the building block of today is a model that the students already know.
+- Read the diagram from the left. The inputs are the descriptors of one candidate. Each input is multiplied by a weight. The neuron adds the products and a bias. The result is the pre-activation z. Then a non-linear function, the activation, turns z into the output.
+- With the sigmoid as activation, the output is a number between 0 and 1. We read it as a probability: "how sure is the neuron that this candidate is a film column?"
+- This is logistic regression, exactly. Week 4 called w the coefficients and b the intercept. The name "neuron" comes from a loose analogy with a nerve cell that fires when its input is above a threshold. Do not take the analogy further.
+- Geometry: the equation wᵀx + b = 0 is a hyperplane in the space of the inputs. In two dimensions it is a line. On one side the output is above 0.5, on the other side below. The vector w is perpendicular to the plane; its length sets how sharp the transition is.
+- Notation for today, as in the MFML course: bold lower-case letters are vectors, x is one input row, ŷ is the prediction, θ is the list of all parameters, η is the learning rate.
+- History in one sentence: Rosenblatt's perceptron of 1958 is this unit with a step function as activation. The step has no useful derivative. The smooth sigmoid made gradient descent possible.
+- The one point to land: one neuron = one weighted sum + one non-linear function = one hyperplane.
 :::
-::: {.column width="40%"}
-- $\mathbf{W}^{\top}\boldsymbol\delta$ = "sum over paths".
-- $\odot\,\sigma'$ = local gate (ReLU passes/blocks, sigmoid shrinks ≤ 0.25).
-- Softmax + CE: $\boldsymbol\delta^{(L)} = \hat{\mathbf{p}} - \mathbf{y}$.
+
+## One neuron, one straight line {data-station="1"}
+
+::: {.xp data-xp="neuron"}
 :::
-::::
 
-:::: {.notes}
-- Map every line back to the worked example: step 2 gave $\delta^{(2)}=1$, step 3 gave $(1,0)$, step 4 gave the weight gradients.
-- The one point to land: backprop is four lines. The backward pass reuses the *transposed* forward weights — information flows back along the same edges.
-- Misconception to preempt: "each layer needs its own derivation." No — the recursion is identical for every layer; only $\sigma'$ and the loss derivative change.
-- Mini-batch: average the per-sample gradients; in matrix form $\nabla_{\mathbf{W}} = \frac{1}{B}\boldsymbol{\Delta}\mathbf{A}^\top$.
-- The softmax + CE result $\hat p - y$ is the matched output/loss pair from earlier paying off.
-- This slide follows MFML Unit 4 notation; students who took MFML have seen the derivation in more detail.
-- Transition: "In practice you never write this yourself. Here is what PyTorch does."
-::::
+::: {.notes}
+- Purpose: the students see what one neuron can separate, and what it cannot, on the real candidates.
+- The data: all 1 934 labelled candidates, two descriptors of Week 5. `d4` is the mean distance to the four nearest candidates. `d_spread` is the relative spread of these four distances. The plot shows every second candidate. The neuron gets both descriptors in standardised form.
+- Demo, step 1: positive class "substrate". Move the slider w₁. The white line is the set of points with ŷ = 0.5. It turns when the ratio of w₁ and w₂ changes. The slider b shifts it. Larger weights make the coloured transition sharper.
+- Demo, step 2: press "gradient descent". The neuron finds its line in 300 steps. Read the result: 88 %. The table shows where the errors are: the film columns that lie in the substrate cluster.
+- Demo, step 3: positive class "film". Press "gradient descent" again. Result: 67 %. The answer "never film" gives 65 %. So the neuron learned almost nothing.
+- Ask before you explain: "Why does it fail for the film?" Look at the plot. The film columns are in the middle: the substrate cluster is below them, the noise maxima are above and to the left. No straight line has the film on one side and the other two classes on the other side.
+- This is the same structure as the XOR problem of the textbooks: a class that sits between other classes is not linearly separable. Our version comes from real data.
+- The loss curve at the bottom right starts at ln 2 = 0.69. That is the cross-entropy of a neuron that says 0.5 for every candidate.
+- Misconception: "the neuron fails because gradient descent is stuck." No. The loss of one neuron is convex, so gradient descent finds the best line. The best line is not good enough.
+- The one point to land: the limit of one neuron is geometry, not optimisation.
+:::
 
-## Autograd in PyTorch: the training step
+## One line is enough for some questions, not for the film {data-station="1"}
 
-```{.python}
-# the training step of every network in this course
-opt.zero_grad()              # gradients ACCUMULATE by default -> reset them
-loss = loss_fn(model(xb), yb)
-loss.backward()              # reverse-mode AD: fills p.grad for every parameter p
-opt.step()                   # theta <- theta - eta * grad  (or Adam)
+![One neuron for each question “this class against the rest”, with three inputs. Accuracy on the 1 934 labelled candidates; the dark bar is the answer “always no”.](img/fig_onevsrest.png){width="96%" fig-alt="Bar chart: one neuron reaches 88 percent for the substrate and for no column, but 67 to 73 percent for the film with descriptors; with 256 pixels it reaches 99 to 100 percent for all three"}
+
+::: {.claim}
+With descriptors, the film is not on one side of a plane: 67 % (2 descriptors), 73 % (6). With 256 pixels one plane separates *99 %* of the training rows.
+:::
+
+::: {.notes}
+- Purpose: put numbers on the demo, and show the two ways out.
+- Read the first two groups of bars. Substrate against the rest: 88 % with two descriptors, 89 % with six. No column against the rest: 88 % and 89 %; but "always no" already gives 84 %, because only 16 % of the candidates are noise maxima.
+- The film: 67 % with two descriptors, 73 % with six. "Always no" gives 65 %. More descriptors help a little; the class is still in the middle.
+- Way out 1: change the model. Use several neurons and combine them. One neuron cuts off the substrate, a second one cuts off the noise, and a third neuron combines them: "film = not substrate and not noise". This is a network with a hidden layer, Act 2.
+- Way out 2: change the input. Look at the red bars. With the 256 pixels of the patch as input, one neuron separates 99 to 100 % of the training rows for each question. In 256 dimensions there is much more room for a plane. And the classes have structure there: each class has its own lattice pattern in the patch.
+- Be careful with the red bars: this is the accuracy on the training rows. It says that the model can fit, not that it generalises. On a new image the linear model on the pixels gets 94 %; we come to that in Act 5.
+- This slide already contains the main result of today: the input decides more than the model. Keep it in mind when the network arrives.
+- The one point to land: when one hyperplane is not enough, you can add units or you can change the input. Deep learning does both at the same time: its first layers build a new input for the last layer.
+:::
+
+## The loss of a neuron: from the noise model to the gradient {data-station="1"}
+
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Model:** the label $t\in\{0,1\}$ is a Bernoulli variable with $p(t=1\mid\mathbf x)=\hat y$, so $p(t\mid\mathbf x)=\hat y^{\,t}(1-\hat y)^{1-t}$.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Loss** $=-\log$ likelihood: $\mathcal L=-t\ln\hat y-(1-t)\ln(1-\hat y)$, the binary cross-entropy.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Chain rule** with $\sigma'(z)=\sigma(z)\,(1-\sigma(z))$: $\;\dfrac{\partial\mathcal L}{\partial z}=\hat y-t$.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Gradient:** $\dfrac{\partial\mathcal L}{\partial\mathbf w}=(\hat y-t)\,\mathbf x$, $\;\dfrac{\partial\mathcal L}{\partial b}=\hat y-t$. Error times input.
+:::
+:::
+
+```python
+p  = 1 / (1 + np.exp(-(X @ w + b)))            # forward: all N candidates at once
+gw = X.T @ (p - t) / N;  gb = np.mean(p - t)    # gradient of the mean cross-entropy
+w -= eta * gw;           b -= eta * gb           # one gradient-descent step (Week 4)
 ```
 
-- `torch.no_grad()` for evaluation · `model.eval()` switches dropout / batch norm to inference mode.
+::: {.notes}
+- Write the four lines on the board while the fragments appear. This is the rule of Weeks 2 and 4: the noise model gives the loss.
+- Step 1: for a yes/no label the natural noise model is the Bernoulli distribution. The neuron predicts its parameter.
+- Step 2: take the negative logarithm of the likelihood. The result is the binary cross-entropy. It is large when the neuron is confident and wrong: for t = 1 and ŷ = 0.01 the loss is 4.6.
+- Why not the squared error? With a sigmoid output the squared error has a factor σ′ in its gradient. When the neuron is saturated and wrong, σ′ is near zero, and learning stops exactly when it is needed most.
+- Step 3: the derivative of the sigmoid is σ(1 − σ). When you put it into the chain rule, it cancels against the derivative of the logarithm. The result is ŷ − t, the error. This cancellation is the reason why sigmoid and cross-entropy belong together.
+- Step 4: the gradient for a weight is the error times its input. A weight changes only when its input is not zero and the output is wrong. Remember the form "error times input": backpropagation will give the same form for every layer.
+- The code: three lines, and it is the complete training of the neuron of the last slide. `X` holds one candidate per row, `t` the labels. The matrix product computes all candidates at once.
+- The loss of one neuron is convex in w and b. So gradient descent finds the global minimum, for any start. This is not true for a network.
+- Forward link: the quantity ŷ − t at the output is called δ. Act 3 propagates it backwards through the layers.
+:::
 
-:::: {.notes}
-- Minimal warm-up example (from the SS25 autograd notebook), if time: `x = torch.arange(4.0, requires_grad=True); y = 2*torch.dot(x, x); y.backward(); x.grad` → `tensor([0., 4., 8., 12.])` = $4\mathbf{x}$ — checkable by hand.
-- The one point to land: PyTorch builds the computational graph *dynamically* while your Python code runs — loops, if-statements and function calls are all fine. `backward()` then walks that graph in reverse.
-- Misconception to preempt: forgetting `zero_grad()`. PyTorch *adds* new gradients to `.grad` (useful for gradient accumulation over micro-batches for huge EM images) — forgetting to reset gives silently wrong updates.
-- `tensor.detach()` cuts a value out of the graph.
-- Transition: "How do you know your gradients are right when you write something custom? Check them."
-::::
+## Checkpoint: the neuron {data-station="1"}
 
-## Gradient checking: trust, but verify
+::: {.claim}
+Two minutes, in pairs.
+:::
 
-:::: {.incremental}
-- **Central differences** per parameter: $g_j^\text{num} = \dfrac{\mathcal{L}(\theta + \epsilon\mathbf{e}_j) - \mathcal{L}(\theta - \epsilon\mathbf{e}_j)}{2\epsilon}$, error $O(\epsilon^2)$.
-- **Compare** with the analytic/autograd gradient via the relative error
-  $$r = \frac{\|\mathbf{g}^\text{auto} - \mathbf{g}^\text{num}\|}{\|\mathbf{g}^\text{auto}\| + \|\mathbf{g}^\text{num}\|}$$
-- Rules of thumb (float64, $\epsilon \approx 10^{-6}$): $r < 10^{-7}$ fine · $10^{-4}$ suspicious · $> 10^{-2}$ bug.
-- Use **float64**, a tiny model, a few samples, and turn off dropout (randomness breaks the check). Avoid kinks: ReLU at $z \approx 0$ can give spurious mismatches.
-- **Notebook:** manual NumPy backprop vs `loss.backward()` vs finite differences on the worked example and a random 2-layer net.
-::::
+1. A neuron has 256 inputs. How many parameters? [→ **257:** 256 weights and one bias.]{.fragment}
+2. You multiply $\mathbf w$ and $b$ by 10. What happens to the line $\hat y=0.5$, and to the outputs? [→ **The line stays.** The outputs move towards 0 and 1: the neuron is more confident.]{.fragment}
+3. $t=1$, $\hat y=0.9$, input $\mathbf x=(2,\,-1)$. The gradient for $\mathbf w$? [→ $(\hat y-t)\,\mathbf x=(-0.2,\;0.1)$. The step moves $\mathbf w$ along $+\mathbf x$.]{.fragment}
+4. The film columns lie between two other classes. Can a larger learning rate help the single neuron? [→ **No.** The loss is convex; the best line is found. The model is too simple.]{.fragment}
+5. A neuron separates 99 % of the training rows with 256 inputs. Is that a good model? [→ **Unknown.** It is the training accuracy. Test it on a new image.]{.fragment}
 
-:::: {.notes}
-- This is the practical payoff of the hand-derivation: in the notebook students implement the four-line delta recursion in NumPy and compare it to PyTorch autograd and to central differences. All three must agree to ~1e-10.
-- The one point to land: gradient checking is the unit test of differentiable code. Use it whenever you write a custom loss (e.g. a Poisson NLL from Week 2) or a custom differentiable forward model.
-- Misconception to preempt: "float32 is fine for the check." With float32 and $\epsilon = 10^{-6}$, round-off dominates and you get $r \sim 10^{-3}$ even for correct code. Always check in float64.
-- Transition: "Correct gradients can still be useless if they vanish or explode through depth."
-::::
+::: {.notes}
+- Procedure: show the five cases, give two minutes, then reveal the answers one by one. Ask one pair for each case.
+- Case 1: students sometimes forget the bias. The count D + 1 comes back for every layer.
+- Case 2: the decision line is where wᵀx + b = 0. A common factor does not change this set. But z is ten times larger, so the sigmoid is steeper. Large weights mean high confidence. Weight decay in Act 5 acts against this.
+- Case 3: the error is ŷ − t = 0.9 − 1 = −0.1. The gradient is −0.1 · (2, −1) = (−0.2, 0.1). The update is w − η · gradient, so w moves along +x. Then wᵀx grows, and the output for this candidate moves towards 1.
+- Case 4: this repeats the misconception of the demo. An optimiser cannot repair a model class.
+- Case 5: the answer of Week 4. With 256 inputs and 1 934 rows, a high training accuracy is expected. The question is the new image.
+- Timing: 3 minutes in total. If you are late, do cases 1, 3 and 4.
+:::
 
-<!-- ===== §5. Making deep networks trainable: gradients, initialisation, normalisation ===== -->
+<!-- ===== Act 2. Network ===== -->
 
-## Exploding gradients and gradient clipping
+## {.act}
 
-- Backward pass = product of $L$ factors $\mathrm{diag}(\sigma'(\mathbf{z}^{(\ell)}))\,\mathbf{W}^{(\ell+1)\top}$.
-- Factors $< 1$ → **vanish** (sigmoid, tiny weights); factors $> 1$ → **explode** (large weights) → loss jumps, then `NaN`.
-- **Clipping** (safety net): if $\|\nabla\| > \tau$, rescale to norm $\tau$ — `clip_grad_norm_(model.parameters(), 1.0)`.
-- **Structural fixes** keep each factor ≈ 1: ReLU, **initialisation**, **normalisation**, residual connections (Week 7).
+::: {.act-kicker}
+Act 2 · Network
+:::
+::: {.act-question}
+Why layers and non-linearities?
+:::
+::: {.xp data-xp="redline" data-focus="2"}
+:::
 
-:::: {.notes}
-- Connect to the vanishing-gradient slide: same product, other direction. The healthy regime is a product of factors near 1.
-- Clipping formula: $\nabla_\theta\mathcal{L} \leftarrow \tau\,\nabla_\theta\mathcal{L}/\|\nabla_\theta\mathcal{L}\|$; in PyTorch `torch.nn.utils.clip_grad_norm_`.
-- The one point to land: clipping treats the symptom (one bad step), initialisation and normalisation treat the cause (the scale of each factor).
-- Misconception to preempt: "NaN loss means my data has NaNs." Check that first — but more often the learning rate is too high or gradients exploded. Clipping + lower LR is the first fix to try.
-- EM anchor: unnormalised raw detector counts (0–60 000 for a 16-bit camera) fed straight into a network are a classic cause of exploding activations in the first iteration.
-- Transition: "The first structural fix costs nothing: start with weights of the right size."
-::::
+## A layer is many neurons in parallel {data-station="2"}
 
-## Initialisation: symmetry breaking and scale
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **One layer:** $M$ neurons look at the same input $\mathbf x\in\mathbb R^{D}$: $\;\mathbf a=\sigma(\mathbf W\mathbf x+\mathbf b)$, $\mathbf W\in\mathbb R^{M\times D}$, $\mathbf b\in\mathbb R^{M}$.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Parameters of the layer:** $M\,(D+1)$. One row of $\mathbf W$ is one neuron.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Network:** the output of a layer is the input of the next: $\mathbf a^{(\ell)}=\sigma\big(\mathbf W^{(\ell)}\mathbf a^{(\ell-1)}+\mathbf b^{(\ell)}\big)$, $\mathbf a^{(0)}=\mathbf x$.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Our two networks:** 6 → 32 → 3 has $6\cdot32+32+32\cdot3+3=323$ parameters; 256 → 64 → 32 → 3 has 18 627.
+:::
+:::
 
-- **Zero / constant init:** all hidden units compute the same output, get the same gradient → the layer behaves like **one** neuron forever. Always wrong (biases may start at 0).
-- **Scale:** too small → signals shrink layer by layer; too large → explode (ReLU) or saturate (tanh).
-- **Xavier / Glorot** [@glorot2010xavier]: $\mathrm{Var}(w) = \dfrac{2}{D_\text{in}+D_\text{out}}$ — tanh/sigmoid.
-- **He / Kaiming** [@he2015delving]: $\mathrm{Var}(w) = \dfrac{2}{D_\text{in}}$ — ReLU (a *variance*; std $= \sqrt{2/D_\text{in}}$).
+```python
+def forward(W, b, X):                          # W, b: lists with one entry per layer
+    A = X                                      # X: one candidate per row
+    for Wl, bl in zip(W[:-1], b[:-1]):
+        A = np.maximum(A @ Wl + bl, 0)         # hidden layer: weighted sums, then ReLU
+    return A @ W[-1] + b[-1]                   # output layer: three scores, one per class
+```
 
-:::: {.notes}
-- Draw why zero-init fails: "If all weights are zero, all hidden units output the same value; all gradients are identical; after the update they are still identical."
-- The one point to land: initialisation is about *scale*. The variance of activations (forward) and gradients (backward) should stay roughly constant from layer to layer.
-- Misconception to preempt: "Adam makes initialisation irrelevant." Adam rescales step sizes; it does not break symmetry and does not rescue activations that are already $10^{-16}$ or $10^{19}$ at step 0.
-- Defaults: PyTorch `nn.Linear` uses a Kaiming-uniform variant; sklearn `MLPRegressor` uses Glorot-uniform. Override only deliberately (`torch.nn.init.kaiming_normal_`).
-- Transition: "Where does the factor 2/D_in come from? Three lines of variance algebra."
-::::
+::: {.notes}
+- Write the four lines on the board while the fragments appear.
+- Step 1: a layer is M neurons that all see the same input. Put their weight vectors into the rows of a matrix. Then the M weighted sums are one matrix-vector product. The activation acts on each component.
+- Step 2: each neuron has D weights and one bias. So the layer has M(D + 1) parameters. This formula is must-know statement 2.
+- Step 3: a network is a chain of layers. The layers between input and output are the hidden layers: nobody tells them what to compute. This structure is the multilayer perceptron, MLP, also called a fully connected or dense network.
+- Step 4: count with the students. 6 → 32 → 3: the hidden layer has 6 · 32 weights and 32 biases, 224. The output layer has 32 · 3 weights and 3 biases, 99. Together 323. The pixel network: 256 · 64 + 64 = 16 448, then 64 · 32 + 32 = 2 080, then 32 · 3 + 3 = 99. Together 18 627. Almost all parameters are in the first layer, because the input is large.
+- The code is the complete forward pass, for any number of layers. In the code the candidates are the rows of X, so the product is written `A @ Wl` and `Wl` has the shape (inputs, outputs). That is the transpose of the board notation; every library does it this way.
+- The output layer returns three scores, one per class. They are called logits. The softmax turns them into probabilities; that is on a later slide.
+- Cost of a forward pass: one multiplication per weight. For the pixel network about 19 000 multiplications per candidate.
+- The one point to land: a network is a sequence of matrix products with a simple non-linear function in between.
+:::
 
-## Why $\mathrm{Var}(w) = 2/D_\text{in}$: the variance argument
+## Without a non-linearity, depth does nothing {data-station="2"}
 
-- $z = \sum_{j=1}^{D_\text{in}} w_j a_j$, independent zero-mean weights:
-  $$\mathrm{Var}(z) = D_\text{in}\,\mathrm{Var}(w)\,\mathbb{E}[a^2]$$
-- **Linear/tanh:** $\mathbb{E}[a^2] \approx \mathrm{Var}(z_\text{prev})$ → $\mathrm{Var}(w) = 1/D_\text{in}$ (Xavier averages in/out).
-- **ReLU** zeroes half: $\mathbb{E}[a^2] = \tfrac12\mathrm{Var}(z_\text{prev})$ → $\mathrm{Var}(w) = 2/D_\text{in}$ (He).
-- Otherwise a factor $c^L$ after $L$ layers: $0.5^{20} \approx 10^{-6}$, $2^{20} \approx 10^{6}$.
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Two layers without activation:** $\mathbf h=\mathbf W_1\mathbf x+\mathbf b_1$, $\;\mathbf y=\mathbf W_2\mathbf h+\mathbf b_2$.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Insert:** $\mathbf y=\mathbf W_2\mathbf W_1\,\mathbf x+(\mathbf W_2\mathbf b_1+\mathbf b_2)=\tilde{\mathbf W}\mathbf x+\tilde{\mathbf b}$.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **So:** any number of linear layers is *one* linear layer. The class regions stay half-spaces.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **With** $\sigma$ between the layers, $\mathbf y=\mathbf W_2\,\sigma(\mathbf W_1\mathbf x+\mathbf b_1)+\mathbf b_2$ does *not* collapse.
+:::
+:::
 
-:::: {.notes}
-- Do this on the board; it is short. Facts used: variance of a sum of independent terms adds; $\mathrm{Var}(wa) = \mathrm{Var}(w)\mathbb{E}[a^2]$ for zero-mean independent $w$.
-- The one point to land: the same exponential $c^L$ that kills gradients also governs the forward activations. Getting $c = 1$ at initialisation is the whole trick.
-- Misconception to preempt: "this only matters for 100-layer networks." Even 5–10 layers with a bad scale train slowly or not at all.
-- Transition: "Here is that argument as a simulation."
-::::
+::: {.takeaway}
+The non-linearity is the part that makes a deep model more than a linear model. Everything else is matrix products.
+:::
 
-## Initialisation in action: activation scale through depth
+::: {.notes}
+- Write the two lines on the board and insert the first into the second. The algebra takes thirty seconds, and it is must-know statement 1.
+- Step 2: the product of two matrices is a matrix. The sum of the two bias terms is a vector. So the two layers compute W̃x + b̃. A hundred linear layers do the same.
+- Step 3: the consequence for our task. A linear model divides the descriptor space with planes. The film class in the middle stays impossible, with any number of linear layers and any number of units.
+- A linear network is not completely useless: W₂W₁ with a narrow middle layer is a low-rank factorisation. That is PCA of Week 3 in another form. But it adds no new class of functions.
+- Step 4: put a non-linear function between the layers. Now the second layer does not see x. It sees σ(W₁x + b₁): a new representation, where each component says how far the candidate is on the positive side of one plane.
+- Which σ? It must be non-linear, and it must have a useful derivative almost everywhere. The next slide shows the three common choices.
+- Misconception: "more layers always mean a more powerful model." Only with non-linearities in between.
+- The next demo has a switch "none (linear)". Use it to show this slide on real data.
+:::
 
-![Standard deviation of activations layer by layer in a 20-layer, width-256 network fed with unit-variance input. ReLU (left): small weights → activations vanish, $\mathcal{N}(0,1)$ → explode, Xavier → slow decay, **He → constant**. tanh (right): large weights saturate at ±1, small weights vanish, Xavier/He stay usable. Figure: `img/make_figures.py`.](img/init_activation_stats.png){width="88%"}
+## Activation functions: what to use where {data-station="2"}
 
-:::: {.notes}
-- Read the left panel first: grey falls by ~20 orders of magnitude, red rises by ~20. Only the blue (He) line is flat — exactly what the variance argument predicted for ReLU. Orange (Xavier) decays slowly because it ignores the factor 1/2 from ReLU.
-- Right panel: with tanh, $\mathcal{N}(0,1)$ does not explode — it saturates near ±1, which is just as bad for training because $\tanh' \approx 0$ there.
-- The one point to land: "match the init to the activation" — He for ReLU, Xavier for tanh.
-- Pacing: 1 minute. If short on time, show and move on.
-- Transition: "Initialisation fixes the scale at step 0. During training it drifts. Normalisation layers fix it at every step."
-::::
+![Three activation functions (colour) and their derivatives (dashed).](img/fig_activations.png){width="92%" fig-alt="Plots of ReLU, tanh and sigmoid with their derivatives"}
 
-## Normalisation: batch, layer and group norm
+| | Hidden layers | Derivative | Use it for |
+|---|---|---|---|
+| **ReLU** $\max(0,z)$ | the default | 0 or 1: no shrinking for active units | almost every hidden layer; relatives: leaky ReLU, GELU |
+| **tanh** | older networks, small models | $\le 1$, near 0 for large $\lvert z\rvert$ | zero-centred outputs in $[-1,1]$ |
+| **sigmoid** | not in hidden layers | $\le 0.25$: shrinks every gradient | the output for a probability |
 
-- **Inputs, always:** `StandardScaler` fit on the *training* split only (Week 4 leakage rule).
-- **BatchNorm** [@ioffe2015batch]: per unit, over the mini-batch: $\tilde{z}_i = \gamma\,\dfrac{z_i - \mu_\mathcal{B}}{\sqrt{\sigma^2_\mathcal{B} + \epsilon}} + \beta$. Running statistics at inference → **`model.eval()`!**
-- **LayerNorm** [@ba2016layer] / **GroupNorm** [@wu2018group]: normalise within *one sample* → batch-size independent.
+::: {.notes}
+- Purpose: give the default, and the reason for it.
+- ReLU, the rectified linear unit: zero for negative input, the identity for positive input. It is as simple as a non-linear function can be. The derivative is 1 where the unit is active and 0 where it is off.
+- Why is ReLU the default? Look at the dashed lines. The derivative of the sigmoid is at most 0.25. In the backward pass the gradient is multiplied by this derivative in every layer. Ten sigmoid layers shrink it by 0.25¹⁰, about 10⁻⁶. The first layers do not learn. This is the vanishing gradient; Act 4 shows it with a demo. The derivative of ReLU is exactly 1 for active units, so nothing shrinks.
+- The price of ReLU: a unit that is off for all training rows has a zero gradient and stays off. It is a "dead" unit. With a sensible initialisation and learning rate this is rare. Leaky ReLU has a small slope for negative input and avoids it.
+- tanh is a sigmoid that is shifted and scaled to the range −1 to 1. Its outputs are centred on zero, which helps the next layer. It saturates for large inputs, like the sigmoid.
+- The sigmoid is right at the output, when the output must be a probability. It is wrong in the hidden layers.
+- A network with ReLU computes a function that is continuous and piecewise linear. Each hidden unit adds one kink. With enough kinks you can approximate every curve. The next demo shows the kinks as lines.
+- Glorot and co-workers showed in 2011 that deep networks with ReLU train much better than with tanh [@glorot2011relu]. Together with good initialisation this made deep networks practical.
+- The one point to land: ReLU in the hidden layers, and the output activation that fits the task.
+:::
 
-| | averages over | batch-size dependent | train ≠ eval | typical use |
-|---|---|:---:|:---:|---|
-| BatchNorm | batch (per feature/channel) | yes | yes | CNNs, large batches |
-| LayerNorm | features of one sample | no | no | transformers (W10), MLPs |
-| GroupNorm | channel groups of one sample | no | no | CNNs with small batches (EM!) |
+## Hidden units bend the boundary {data-station="2"}
 
-:::: {.notes}
-- Emphasise the connection with Week 4: input standardisation was already part of the pipeline; normalisation layers apply the same idea *inside* the network. Unscaled inputs → badly conditioned loss landscape.
-- Effect of BN: keeps activation scale ≈ 1 at every layer → higher learning rates, less sensitivity to initialisation, mild regularisation. $\gamma, \beta$ let the network undo the normalisation if that is optimal.
-- Train vs eval: in train mode the output for one sample depends on the other samples in the batch. Evaluating in train mode gives noisy predictions and leaks information between test samples. Forgetting `model.eval()` is a classic bug.
-- Caveat for EM: 2k × 2k 4D-STEM or tomography patches often fit only 2–8 per batch → noisy $\mu_\mathcal{B}, \sigma_\mathcal{B}$ → BN degrades. That is why many EM U-Nets use group or instance normalisation (Week 7).
-- Draw the "cube" picture: batch × channels × spatial. BN slices across the batch; LN across channels (and spatial) of one sample; GN across a group of channels of one sample. All do the same thing — subtract mean, divide by std, learnable rescale — they differ only in *which* numbers are averaged.
-- Placement: Linear → Norm → ReLU (or "pre-norm" in transformers); the preceding bias is redundant ($\beta$ replaces it).
-- Misconception to preempt: "BN removes internal covariate shift" — the original motivation; later work points to a smoother loss landscape. And: normalisation layers do not replace input standardisation.
-- For this week's shallow tabular MLP normalisation layers are rarely necessary; they become essential in Week 7 (ResNets) and Week 10 (transformers).
-- Transition: "Correct gradients and a well-scaled network. How do we know training is actually working? Diagnostics."
-::::
+::: {.xp data-xp="hidden"}
+:::
 
-<!-- ===== §6. Training diagnostics ===== -->
+::: {.notes}
+- Purpose: the students see how hidden units turn straight lines into curved class regions, on the real candidates.
+- The data: the two descriptors of Act 1, `d4` and `d_spread`. Now three classes at once. The network is 2 → H → 3. It trains in the browser on the candidates of images A, C and D; image B is the new image.
+- Demo, step 1: set H to 0 and press "train". This is a linear model: three half-planes. Training accuracy 74 %. The film region is a wedge between the other two.
+- Demo, step 2: set H to 4, ReLU, and train. The thin white lines show where each hidden unit switches on. Each line is one neuron of Act 1. The boundary between the classes now has kinks, exactly on these lines. Training accuracy about 81 %.
+- Demo, step 3: set H to 16 and train. The regions follow the clusters: a film region in the middle, the substrate below it, the noise around. Training accuracy 84 %, and 82 % on the new image B.
+- Ask: "What do the first-layer units do?" Each one answers a yes/no question about the candidate, like "is d_spread above 0.04?". This is close to the questions of a decision tree. But the lines can have any direction, and the answers are combined with weights, not with a hierarchy.
+- Demo, step 4: keep H at 8 and switch the activation to "none (linear)". Train. The result is the same as for H = 0: 74 %, straight boundaries. This is the collapse of the last slide.
+- Demo, step 5: press "new random start" two or three times with H = 4. The regions differ from start to start. The loss of a network is not convex: different starts end in different solutions. With H = 16 the solutions look more alike.
+- Switch to tanh once: the boundaries are smooth curves, not polygons.
+- The one point to land: each hidden unit contributes one line; the output layer combines the lines into regions. The network learned where to put the lines.
+- If you are late: do steps 1, 3 and 4.
+:::
 
-## Reading loss curves: four patterns you must recognise
+## How many hidden units? One layer adds 9 points {data-station="2"}
 
-![Real training runs of a small MLP on a Hall–Petch-type dataset (train = blue, validation = orange; always plot both, log scale). **LR too high:** noisy, no progress. **LR too low:** smooth but painfully slow. **Healthy:** fast drop, validation plateaus close to train. **Overfitting:** training loss → 0 while validation stalls — a large net on $N=30$ memorises. Figure: `img/make_figures.py`.](img/loss_curve_diagnostics.png){width="100%"}
+![The network 6 → H → 3 on the six descriptors of Week 5. Accuracy on the training rows, on random folds, and on a new image (mean of three random starts; the band is ± one standard deviation).](img/fig_width.png){width="100%" fig-alt="Accuracy against the number of hidden units: the new-image curve rises from 75 percent without a hidden layer to 84 percent with 32 units and then stays flat at the level of the random forest"}
 
-:::: {.notes}
-- Go panel by panel and ask the class for the diagnosis *before* revealing the caption. This is exam material: "given this curve, what would you change?"
-- LR too high → lower η by 3–10×, or add clipping. LR too low → raise η (LR finder next slide). Healthy → early stopping at the validation plateau. Overfitting → more data, regularisation, smaller network — and check the baseline ladder.
-- The one point to land: always plot train *and* validation loss on a log scale, from epoch 0. The training curve alone cannot distinguish "healthy" from "overfitting".
-- Misconception to preempt: "a diverging validation loss means a bug." Usually it means overfitting. A diverging *training* loss means an optimisation problem (LR, init, exploding gradients) or a bug.
-- EM anchor: with a GroupKFold-by-specimen split (Week 4), a large train/val gap often signals specimen-specific features being memorised — the validation curve is your leakage detector too.
-- Transition: "How do we pick a learning rate without guessing?"
-::::
+::: {.notes}
+- Purpose: the capacity curve of a network, the relative of the depth curve of a tree in Week 5.
+- Now all six descriptors, and the honest validation: leave one image out.
+- H = 0 is the linear model: 74.8 % on a new image. This is the logistic regression of the Week 5 ladder (74.5 % there, with scikit-learn).
+- H = 1 is worse than H = 0: 72.2 %. One hidden unit is a bottleneck. All information must pass through one number.
+- From H = 4 on the curve rises: 79.2 % with 4 units, 81.7 % with 8, 83.4 % with 16, 83.9 % with 32. One hidden layer adds 9 points to the linear model.
+- Then it is flat: 84.1 % with 64 units and 84.3 % with 128. The dashed line is the random forest of Week 5: 84.0 %. The network arrives at the same number.
+- Why the same number? Both models are flexible enough for this table. What limits them is the information in the six descriptors, and the difference between the images. A better optimiser or more units cannot add information that the input does not have.
+- The training accuracy keeps rising, from 78 % to 90 %. The gap to the new image grows from 4 to 6 points. More units mean more variance, as for deeper trees. With 1 934 rows and six inputs the effect is mild. Act 5 shows a network where it is not mild.
+- The grey and the green curve: random folds are again optimistic, by 3 points. The candidates of one image are not independent (Week 4, Week 5).
+- The point at H = 3 has a wide band: one of the three random starts ended in a bad solution. Small networks are sensitive to the start.
+- The one point to land: capacity helps until the input is exhausted. After that, work on the input.
+:::
 
-## Learning-rate range test ("LR finder")
+## A network is a learned feature map plus a linear classifier {data-station="2"}
 
 :::: {.columns}
-::: {.column width="60%"}
-![LR range test on a small MLP: η increases exponentially every mini-batch; the loss is flat for tiny η, drops steeply in a useful window, and diverges when η is too large. Figure: `img/make_figures.py`.](img/lr_finder.png){width="100%"}
+::: {.column width="52%"}
+**Read the network in two parts**
+
+$$\hat{\mathbf y}=\operatorname{softmax}\!\big(\mathbf W^{(L)}\,\underbrace{\boldsymbol\phi_\theta(\mathbf x)}_{\text{hidden layers}}+\mathbf b^{(L)}\big)$$
+
+- $\boldsymbol\phi_\theta$: the hidden layers turn the input into new features
+- the last layer is a *linear* classifier on these features
+- both parts are trained together, with one loss
+
+**Universal approximation** (Cybenko 1989; Hornik et al. 1989): one hidden layer with enough units approximates any continuous function on a bounded region.
 :::
-::: {.column width="40%"}
-- Multiply η by a constant **every mini-batch**, record the loss, stop at blow-up [@smith2017cyclical].
-- Pick η in the **steepest region**, **3–10× below** the minimum.
-- One short pass — far cheaper than a grid search.
+::: {.column width="48%"}
+| | Week 5 | Today |
+|---|---|---|
+| features | designed: `psi4`, `I_rel` | learned: $\boldsymbol\phi_\theta(\mathbf x)$ |
+| invariances | built in by hand | only what the data show |
+| model on top | forest | linear layer |
+| needs | physics knowledge | data, compute |
+| you can read | the descriptors | the first layer, with effort |
+
+[The theorem says that good weights *exist*. It does not say that training finds them, how many units are needed, or how the function behaves outside the training data.]{.muted}
 :::
 ::::
 
-:::: {.notes}
-- Logic: at each step the model is effectively trained for one mini-batch at learning rate η. Where the loss falls fastest, η is large enough to make progress but small enough to be stable.
-- The one point to land: the LR is the single most important hyperparameter. The range test turns a guess into a one-minute measurement. Re-run it when you change architecture, batch size or optimiser.
-- Misconception to preempt: "choose the η at the loss minimum." There the model is already on the edge of instability. Back off by 3–10×.
-- Adam's default η = 1e-3 is usually a reasonable start; the range test tells you whether your problem is unusual.
-- Transition: "Before any long run: sanity checks that catch most bugs in minutes."
+::: {.notes}
+- Purpose: one way to think about every network of this course.
+- Cut the network before its last layer. The last layer is a linear model: one weight vector per class, then the softmax. Everything before it is a function φ that maps the input to a list of numbers. These numbers are features. The difference to Week 5: nobody designed them. They are found by gradient descent, because they make the linear classifier at the end work well.
+- In Act 1 the film class was not separable by a plane in the descriptor space. After the hidden layer it is separable by a plane in the space of the 32 hidden activations. The hidden layer bent the space.
+- The table compares the two ways. With hand-made descriptors, we put in the invariances: distances do not change under rotation. The network knows nothing about rotation. It can only learn what the training data show. Act 6 tests this.
+- The universal approximation theorem, in one sentence: a network with one hidden layer and enough units can approximate any continuous function on a bounded region as closely as you want. Cybenko proved it for sigmoid units in 1989 [@cybenko1989approximation]; Hornik and co-workers proved a general form [@hornik1989multilayer].
+- What the theorem does not say. It does not say how many units: the number can be huge. It does not say that gradient descent finds the weights. And it says nothing about inputs outside the training region. So it is a statement about what can be represented, not about learning.
+- Why deep and not only wide? In practice a deep network represents many functions with far fewer units than a shallow one, because later layers reuse the features of earlier layers. Edges make corners, corners make shapes. Week 7 uses this.
+- The forward link to Weeks 7 and 10: the architecture decides which functions are easy to learn. This is the inductive bias. An MLP has almost none. A CNN assumes that a pattern means the same at every position. A graph network assumes that the order of the neighbours does not matter.
+- If you are late: skip this slide. Say one sentence: hidden layers are learned features, the last layer is a linear classifier.
+:::
+
+## The output layer and the loss belong together {data-station="2"}
+
+| Task | Output activation | Loss | Noise model | $\boldsymbol\delta=\partial\mathcal L/\partial\mathbf z$ at the output |
+|---|---|---|---|---|
+| a real number (thickness, strain) | identity | squared error | Gaussian | $\hat y-y$ |
+| yes / no | sigmoid | binary cross-entropy | Bernoulli | $\hat y-t$ |
+| one of $K$ classes (today) | softmax | cross-entropy | categorical | $\hat{\mathbf p}-\mathbf y$ |
+| counts (low-dose image) | $\exp$ | Poisson NLL | Poisson | $\hat\lambda-n$ |
+
+$$\hat p_k=\frac{e^{z_k}}{\sum_{j}e^{z_j}},\qquad \mathcal L=-\sum_k y_k\ln\hat p_k=-\ln\hat p_{\text{true class}}$$
+
+::: {.claim}
+In every row the gradient at the output is *prediction minus target*. A uniform guess over three classes costs $\ln 3=1.10$.
+:::
+
+::: {.notes}
+- Purpose: complete the rule "noise model → loss" of Weeks 2 and 4 for networks. This is must-know statement 3.
+- Read the table by rows. Each row is a noise model. Its negative log-likelihood is the loss. The output activation makes the output a valid parameter of the distribution: any real number for the mean of a Gaussian, a number in (0, 1) for a Bernoulli probability, K positive numbers that sum to 1 for the classes, a positive number for a Poisson rate.
+- The softmax: take the exponential of each score and divide by the sum. The outputs are positive and sum to 1. For two classes it reduces to the sigmoid. The scores before the softmax are the logits.
+- The cross-entropy for classes: the label vector y is 1 for the true class and 0 otherwise. So the loss is minus the logarithm of the probability that the network gives to the true class.
+- The last column is the reason for the matching. For each pair, the derivative of the loss for the pre-activation z is the prediction minus the target. The derivative of the activation cancels. A mismatched pair, for example softmax with squared error, keeps a factor that can be near zero, and the learning is slow.
+- The fourth row is the Poisson loss of Week 2. A network that predicts the expected counts of a low-dose image needs an exponential output, or a softplus, and the Poisson negative log-likelihood. Week 12 uses it.
+- Two numbers for sanity checks. A network that knows nothing gives 1/3 to each class; its loss is ln 3 = 1.10. If your loss at the start of the training is far from ln K, something is wrong: the initialisation, the labels or the loss function.
+- In code, compute the cross-entropy from the logits, not from the probabilities. Subtract the largest logit before the exponential. Otherwise the exponential overflows. PyTorch's `cross_entropy` expects logits for this reason.
+- Misconception: "the softmax output is the probability that the prediction is right." It is the output of the model. Networks that train for a long time are often over-confident. Week 11 deals with calibration.
+:::
+
+## Checkpoint: the network {data-station="2"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. Count the parameters of the network 256 → 64 → 3. [→ $256\cdot64+64+64\cdot3+3=$ **16 643**.]{.fragment}
+2. You replace ReLU by the identity in 256 → 64 → 3. Which simpler model is it now? [→ **A linear model** 256 → 3: softmax regression, with a rank of at most 3.]{.fragment}
+3. The loss at the start of the training is 4.2, for three classes. What do you check? [→ **It should be near $\ln 3=1.10$.** Check the initial weights and the input scale.]{.fragment}
+4. A hidden ReLU unit is off for a candidate. What does this candidate contribute to the gradient of the weights of this unit? [→ **Nothing:** the derivative of ReLU is 0 there.]{.fragment}
+5. You predict the thickness in nm. Which output and which loss? [→ **Identity and squared error** (Gaussian noise). No sigmoid at the output.]{.fragment}
+
+::: {.notes}
+- Procedure: give two minutes, then reveal one by one.
+- Case 1: 16 384 + 64 = 16 448 in the first layer, 192 + 3 = 195 in the output layer. Together 16 643. The first layer dominates.
+- Case 2: the collapse. The product of a 64 × 256 matrix and a 3 × 64 matrix is a 3 × 256 matrix.
+- Case 3: a loss of 4.2 means that the network gives a probability of e⁻⁴·² = 1.5 % to the true class on average, at the start. It is confidently wrong. The usual reason: the inputs are not standardised, or the initial weights are too large. Act 4 has both.
+- Case 4: this is the bridge to backpropagation. The gradient passes only through active units. The demo of Act 3 has exactly this case.
+- Case 5: the table of the last slide. A sigmoid at the output of a regression limits the prediction to (0, 1); a common error.
+- Timing: 3 minutes. If you are late, do cases 1, 2 and 3.
+:::
+
+<!-- ===== Act 3. Backprop ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 3 · Backprop
+:::
+::: {.act-question}
+How do we get all gradients at once?
+:::
+::: {.xp data-xp="redline" data-focus="3"}
+:::
+
+## 18 627 parameters need 18 627 derivatives {data-station="3"}
+
+::: {.claim}
+Gradient descent needs $\partial\mathcal L/\partial\theta_j$ for *every* parameter, in *every* step. How do we get them?
+:::
+
+| Method | Passes through the network for one gradient | Result | For the pixel network |
+|---|---|---|---|
+| finite differences: $\dfrac{\mathcal L(\theta_j+\epsilon)-\mathcal L(\theta_j-\epsilon)}{2\epsilon}$ for each $j$ | $2P$ forward passes | approximate | 37 254 passes |
+| derive each formula by hand | – | exact, error-prone | not practical |
+| **backpropagation** | 1 forward + 1 backward pass | exact | **2 passes** |
+
+::: {.takeaway}
+Backpropagation is the chain rule, organised so that every intermediate result is computed once and used again.
+:::
+
+::: {.notes}
+- Purpose: state the problem that backpropagation solves, with the numbers of our own network.
+- Week 4: gradient descent changes each parameter against the derivative of the loss. A neuron has a few parameters, and we derived the gradient by hand. The pixel network has P = 18 627 parameters, in three layers.
+- First idea: finite differences. Change one parameter by a small ε, run the network, see how the loss changes. This needs two forward passes for each parameter, so 37 254 passes for one gradient. One epoch has 22 steps; a training has thousands of steps. And the result is only approximate.
+- Second idea: write the formula for each derivative by hand. Possible for one neuron, hopeless for a network, and wrong after the first change of the architecture.
+- Backpropagation: one forward pass that stores the intermediate results, and one backward pass that is about as expensive as the forward pass. It gives all P derivatives, and they are exact to rounding.
+- The ratio is the reason why deep learning exists: the cost of the gradient does not grow with the number of parameters beyond the cost of evaluating the function itself. A model with a billion parameters still needs one forward and one backward pass.
+- The algorithm was described several times; the paper that made it standard for neural networks is Rumelhart, Hinton and Williams, 1986 [@rumelhart1986learning].
+- Finite differences keep one job: the test of a backpropagation code. That is the gradient check, later in this act.
+- The one point to land: backpropagation is not a learning rule. It is an efficient way to compute a gradient. The learning rule is still gradient descent.
+:::
+
+## The chain rule on a computational graph {data-station="3"}
+
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Write the model as a chain** of simple steps: $\mathbf x\to\mathbf z^{(1)}\to\mathbf a^{(1)}\to\mathbf z^{(2)}\to\hat{\mathbf p}\to\mathcal L$.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Chain rule:** $\dfrac{\partial\mathcal L}{\partial u}=\dfrac{\partial\mathcal L}{\partial v}\cdot\dfrac{\partial v}{\partial u}$ for $u\to v\to\mathcal L$. Each step knows its own local derivative.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Forward pass:** compute and *store* the value of every node, from the input to the loss.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Backward pass:** start with $\partial\mathcal L/\partial\mathcal L=1$. Go from the loss to the input. Each node multiplies the gradient that arrives by its local derivative.
+:::
+:::
+
+::: {.takeaway}
+A node needs two things: the gradient from its output side, and its own stored value. Nothing else.
+:::
+
+::: {.notes}
+- Write the four lines on the board while the fragments appear.
+- Step 1: the forward pass of a network is a list of simple operations: a matrix product, an addition, a ReLU, another matrix product, the softmax, the loss. Draw them as a chain of nodes. This drawing is the computational graph.
+- Step 2: the chain rule of school. If the loss depends on v and v depends on u, then the derivative for u is the derivative for v times the local derivative of v for u. The local derivative is simple for each kind of node: for a product w · x it is x; for a ReLU it is 0 or 1; for sigmoid with cross-entropy it is ŷ − t.
+- Step 3: the forward pass computes the values. The backward pass will need them: the local derivative of w · x is x, the stored input of the node. So the forward pass must keep its intermediate results in memory.
+- Step 4: the backward pass starts at the loss, where the derivative is 1. It moves towards the input. At each node it takes the gradient that comes from the right, multiplies by the local derivative, and passes the result to the left.
+- Why backward and not forward? The loss is one number; the parameters are many. Going backward, one sweep gives the derivative of this one number for everything. Going forward, we would need one sweep for each parameter. A later slide comes back to this.
+- When a node feeds two later nodes, its gradients from the two paths add. This is the multivariate chain rule. In an MLP it happens at every hidden unit: it feeds all units of the next layer.
+- The next slide does the two passes with real numbers, for one candidate.
+- The one point to land: local derivatives, stored values, and one sweep from the loss to the input.
+:::
+
+## Forward, then backward: one candidate through the graph {data-station="3"}
+
+::: {.xp data-xp="backprop"}
+:::
+
+::: {.notes}
+- Purpose: the students do backpropagation once by hand, with real numbers, before they see the general formula.
+- The network: two inputs, two hidden ReLU units, one sigmoid output, binary cross-entropy. The question is "film column, yes or no?". It has 9 parameters: 4 + 2 in the hidden layer, 2 + 1 in the output. The weights are fixed numbers that are easy to follow. The input is one real candidate of image B: its standardised `d4` and `d_spread`.
+- Demo, forward pass: press "next step" three times. Step 1: the two hidden units. Hidden unit 1 gets z = 3.09 and passes it on. Hidden unit 2 gets a negative z and outputs 0: it is off. Step 2: the output, ŷ = 0.98. Step 3: the loss. The target is 1 and the prediction is 0.98, so the loss is small: 0.018.
+- Demo, backward pass: press "next step" four more times. Backward 1: δ₃ = ŷ − t = −0.018, the result of Act 1. Backward 2: the gradients of the output weights are δ₃ times the activations that enter them. The weight v₂ gets exactly zero, because its input a₂ is zero. Backward 3: the hidden units. Each gets v_j δ₃, times the derivative of its ReLU. Unit 2 is off, so its δ is zero. Backward 4: the first-layer weights get δ_j times the input z_i. Again "error times input".
+- Ask: "Hidden unit 2 gets no gradient. Is that a problem?" For this candidate, no: the unit did not take part in the prediction. It is a problem only when a unit is off for all candidates.
+- Demo, check: press "next step" once more. The widget changes w₁₁ by ±ε, runs two forward passes and forms the difference quotient. It agrees with the backpropagation value. Move the ε slider to 1: now it disagrees, because the difference quotient over a wide interval is not the derivative.
+- Demo, step: the last press applies one gradient-descent step with η = 0.5. The loss goes down.
+- Switch the candidate to "substrate" and repeat quickly. Now the target is 0. Watch which hidden unit is active, and how the sign of δ₃ changes.
+- Count with the students: 9 gradients from one backward pass. With finite differences: 18 forward passes.
+- The one point to land: every gradient in the picture is "what arrives from the right" times "a number that the forward pass stored".
+:::
+
+## The delta recursion: backprop for any depth {data-station="3"}
+
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Define** $\boldsymbol\delta^{(\ell)}=\partial\mathcal L/\partial\mathbf z^{(\ell)}$: the error at the pre-activations of layer $\ell$.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Output layer** (softmax + cross-entropy): $\boldsymbol\delta^{(L)}=\hat{\mathbf p}-\mathbf y$.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **One layer back:** $\boldsymbol\delta^{(\ell)}=\sigma'\!\big(\mathbf z^{(\ell)}\big)\odot\big(\mathbf W^{(\ell+1)}\big)^{\!\top}\boldsymbol\delta^{(\ell+1)}$.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Gradients:** $\dfrac{\partial\mathcal L}{\partial\mathbf W^{(\ell)}}=\boldsymbol\delta^{(\ell)}\big(\mathbf a^{(\ell-1)}\big)^{\!\top}$, $\;\dfrac{\partial\mathcal L}{\partial\mathbf b^{(\ell)}}=\boldsymbol\delta^{(\ell)}$.
+:::
+:::
+
+```python
+def backward(W, A, P, Y):                      # A: stored activations, A[0] = X;  P: softmax output
+    d = (P - Y) / len(Y)                       # delta of the output layer, mean over the batch
+    gW, gb = [None] * len(W), [None] * len(W)
+    for l in reversed(range(len(W))):
+        gW[l], gb[l] = A[l].T @ d, d.sum(0)    # "error times input"
+        if l > 0:
+            d = (d @ W[l].T) * (A[l] > 0)      # send the error back; ReLU units that are off block it
+    return gW, gb
+```
+
+::: {.notes}
+- Write the four lines on the board. This is must-know statement 4; the students must be able to use it by hand for a network with one hidden layer.
+- Step 1: we give the gradient at the pre-activations a name, δ. It is the "error signal" of the layer.
+- Step 2: at the output, δ is prediction minus target. This is the last column of the table in Act 2.
+- Step 3: the recursion. Take the δ of the layer above. Multiply by the transpose of the weight matrix: this sends the error back along the same connections that carried the signal forward. Then multiply each component by the derivative of the activation at the stored z. For ReLU this is a mask of zeros and ones. The symbol ⊙ is the product component by component.
+- Step 4: the gradient of a weight matrix is the outer product of the δ of its layer and the activation that entered the layer. For one weight: δ of the receiving unit times the activation of the sending unit. The gradient of the bias is δ.
+- The code: eight lines for any number of layers. It is the code of the network of today, xp/prep/nn_np.py, and exercise 5 of the notebook. `A` is the list of activations that the forward pass stored. The division by the batch size makes it the gradient of the mean loss.
+- Compare line by line with the board. `A[l].T @ d` is step 4 for a whole batch. `d @ W[l].T` is the transpose product of step 3. `(A[l] > 0)` is the ReLU derivative.
+- The memory: the backward pass needs all the stored activations. So training needs more memory than prediction. For large images in Week 7 this is the limit that sets the batch size.
+- Look at step 3 once more. Going back through many layers multiplies by many matrices and many masks. If each factor shrinks the signal, δ vanishes; if each factor grows it, δ explodes. Act 4 measures this.
+- The one point to land: forward pass stores a and z; backward pass runs δ from the top to the bottom; each gradient is δ times an activation.
+:::
+
+## Why backward? One loss, many parameters {data-station="3"}
+
+:::: {.columns}
+::: {.column width="56%"}
+| | Forward mode | Reverse mode (backprop) |
+|---|---|---|
+| one sweep gives | the derivative of *all outputs* for *one input* | the derivative of *one output* for *all inputs* |
+| sweeps for a full gradient | $P$ (one per parameter) | 1 |
+| cost of a sweep | ≈ 1 forward pass | ≈ 1 to 2 forward passes |
+| memory | small | all stored activations |
+| good for | few inputs, many outputs | many inputs, **one loss** |
+:::
+::: {.column width="44%"}
+**Training maps many parameters to one number.**
+
+- 18 627 parameters → 1 loss: reverse mode, always
+- cost of a gradient ≈ cost of 2 to 3 forward passes, for any $P$
+- price: memory for the activations of every layer, for every row of the batch
+- this is *automatic differentiation*: exact derivatives of a program, not symbolic formulas and not finite differences
+:::
 ::::
 
-## Sanity checks before a long run
+::: {.notes}
+- Purpose: explain why the sweep goes backward, and name the cost. This is must-know statement 5.
+- The chain rule is a product of local derivatives. You can evaluate a product from either end. Starting at the input, you carry "the derivative of everything for this one input" through the graph: forward mode. Starting at the output, you carry "the derivative of this one output for everything": reverse mode.
+- For a function with P inputs and one output, forward mode needs P sweeps and reverse mode needs one. Training is exactly this case: many parameters, one scalar loss. So reverse mode wins by a factor of P.
+- The opposite case exists. A function with one input and many outputs: forward mode wins. In microscopy this appears in sensitivity analysis: how does the whole image change when I change the defocus? One input, a million outputs.
+- The cost statement: one reverse sweep costs a small constant times one forward pass. This is sometimes called the cheap gradient principle.
+- The price is memory. Reverse mode must keep the intermediate results until the backward sweep has used them. For the pixel network and a batch of 64 this is nothing. For a 3-D network on large volumes it decides what fits on the GPU.
+- Automatic differentiation is the general name. Backpropagation is reverse-mode automatic differentiation applied to a neural network. The review by Baydin and co-workers is a good first text [@baydin2018automatic].
+- It is not symbolic differentiation: nobody builds one large formula. It is not numerical differentiation: there is no ε. It applies the chain rule to the numbers of one particular forward pass.
+- Forward link: the same machinery differentiates a physical forward model. In Weeks 12 and 13 the "network" is the image formation of the microscope, and backpropagation gives the gradient for the object. That is how modern ptychography codes work.
+:::
 
-1. **Initial loss:** standardised regression MSE ≈ 1; $K$-class softmax $\mathcal{L}_0 \approx \ln K$ (1.39 for 4 phases).
-2. **Overfit one batch:** ~16 samples, no regularisation → training loss must reach ≈ 0. If not, it is a **bug**, not lack of data.
-3. **Gradient check** custom losses/layers.
-4. **Per-layer gradient norms:** early ≪ late → vanishing; growing → exploding.
-5. **Look at predictions:** parity plots, masks, worst errors.
+## Trust, but verify: the gradient check {data-station="3"}
 
-:::: {.notes}
-- These checks save days in the miniproject. Put a checkmark next to each in your notebook.
-- The one point to land: overfit-one-batch is the fastest bug detector in deep learning. It separates "my code is broken" (labels shuffled, `zero_grad` missing, wrong loss, frozen layers) from "my model does not generalise" — two problems with completely different fixes.
-- Misconception to preempt: "overfitting one batch is bad." Here it is the *goal* — a test that the optimisation machinery works.
-- The $\ln K$ check: with random init the softmax output is roughly uniform, so $-\ln(1/K) = \ln K$. Binary with sigmoid: $\ln 2 \approx 0.69$. Far off → wrong loss, wrong labels or bad init.
-- EM anchor: a common miniproject bug is shuffling images and masks independently in a custom dataset — overfit-one-batch catches it in two minutes.
-- Transition: "With a network that trains, the remaining enemy is overfitting."
+:::: {.columns}
+::: {.column width="50%"}
+**The test**
+
+1. Take a small network and a small batch, in `float64`.
+2. Backprop gives $\mathbf g_\text{bp}$.
+3. Central differences give $\mathbf g_\text{num}$, one parameter at a time, $\epsilon=10^{-5}$.
+4. Compare with the relative error
+
+$$\frac{\lVert\mathbf g_\text{bp}-\mathbf g_\text{num}\rVert}{\lVert\mathbf g_\text{bp}\rVert+\lVert\mathbf g_\text{num}\rVert}$$
+
+[Below $10^{-7}$: correct. Above $10^{-2}$: a bug.]{.muted}
+:::
+::: {.column width="50%"}
+```python
+def numeric_grad(loss, theta, eps=1e-5):
+    g = np.zeros_like(theta)
+    for j in range(theta.size):
+        old = theta.flat[j]
+        theta.flat[j] = old + eps; lp = loss()
+        theta.flat[j] = old - eps; lm = loss()
+        theta.flat[j] = old
+        g.flat[j] = (lp - lm) / (2 * eps)
+    return g
+```
+
+**Our code:** a 6 → 5 → 4 → 3 network, 62 weights, relative error $5.5\cdot10^{-11}$.
+:::
 ::::
 
-<!-- ===== §7. Regularisation, the baseline ladder and when not to use a NN ===== -->
+::: {.claim}
+A wrong gradient often still lowers the loss. Without this test you do not see the bug; you see a model that is a little worse.
+:::
 
-## Overfitting: early stopping and dropout
+::: {.notes}
+- Purpose: a habit. Whenever you write a backward pass by hand, test it. This is must-know statement 6.
+- The idea: finite differences are slow, but they are simple and almost certainly right. Use them once, on a tiny problem, as the reference.
+- Central differences have an error of order ε². One-sided differences have an error of order ε. Always use the central form.
+- The size of ε: too large, and the difference quotient is not the derivative; the demo two slides ago showed it. Too small, and the difference of two nearly equal numbers loses its digits. In double precision, 10⁻⁵ is a good choice. In single precision the check does not work well: use float64 for the test.
+- The relative error divides by the size of the gradients. So the threshold does not depend on the scale of the loss.
+- The result for the code of this lecture: 5.5 · 10⁻¹¹ for a network with two hidden layers and 62 weights. This is rounding error.
+- Typical bugs that the check finds: a missing transpose; a forgotten ReLU mask; the factor 1/N of the mean; a weight-decay term in the loss and not in the gradient.
+- Traps. ReLU has a kink at zero: if a pre-activation is within ε of zero, the two sides differ, and a few entries disagree. Use tanh for the check, or ignore single outliers. Switch off dropout and other random parts.
+- The claim at the bottom is the reason for the habit. A gradient with a bug usually still has a positive scalar product with the true gradient. The loss goes down, more slowly, and ends higher. Nothing crashes.
+- In practice you will use automatic differentiation, and you will not write backward passes. The habit stays useful: when you write a custom layer, a custom loss, or a physical forward model, check its gradient. PyTorch has `torch.autograd.gradcheck` for it.
+:::
 
-- A 2 × 64 MLP has > 5000 parameters — often more than the EM samples you have.
-- **Cures, in order:** more data · **early stopping** (keep the best-validation epoch) · **dropout** · smaller network · weight decay.
-- **Dropout** [@srivastava2014dropout]: zero a fraction $p \approx 0.2$–$0.5$ of hidden units per training pass → no co-adaptation, an implicit ensemble. Off at test time (`model.eval()`).
+## Autograd does the same bookkeeping {data-station="3"}
 
-:::: {.notes}
-- Connect back to Week 4: train/val/test split, GroupKFold, bias–variance trade-off apply unchanged; NNs just have more parameters, so the risk is higher.
-- Early stopping: monitor validation loss, save the model at the best epoch — free and the most practical regulariser (the "healthy" panel of the loss-curve slide; an extra early-stopping figure is in the backup).
-- Dropout details: PyTorch uses "inverted dropout" — scales by $1/(1-p)$ during training so nothing changes at test time. Add after hidden layers, not after the output. It is effectively training an ensemble of $2^N$ thinned networks.
-- Misconception to preempt: "dropout always helps." In small networks or with large $N$ it only slows convergence. It is a regulariser for high-variance models.
-- EM anchor: a deep MLP on 80 HAADF grain-boundary images: training accuracy 100 %, test 55 %. Early stopping at epoch 150 instead of 2000: test 78 %.
-- Transition: "Even with perfect regularisation: does the NN actually beat the simpler rungs?"
+:::: {.columns}
+::: {.column width="56%"}
+```python
+model = nn.Sequential(nn.Linear(256, 64), nn.ReLU(),
+                      nn.Linear(64, 32), nn.ReLU(),
+                      nn.Linear(32, 3))
+opt = torch.optim.Adam(model.parameters(), lr=1e-3)
+loss_fn = nn.CrossEntropyLoss()    # softmax + CE
+
+for xb, yb in loader:              # mini-batches
+    loss = loss_fn(model(xb), yb)  # forward pass
+    opt.zero_grad()                # reset gradients
+    loss.backward()                # backward pass
+    opt.step()                     # update
+```
+:::
+::: {.column width="44%"}
+| By hand, today | PyTorch |
+|---|---|
+| store $\mathbf a^{(\ell)}$ in the forward pass | the graph is recorded during the forward pass |
+| delta recursion | `loss.backward()` |
+| $\partial\mathcal L/\partial\mathbf W$ | `W.grad` |
+| update loop | `opt.step()` |
+| gradient check | `torch.autograd.gradcheck` |
+
+[Each operation knows its local derivative. The library composes them in reverse order: the algorithm of this act.]{.muted}
+:::
 ::::
 
-## The baseline ladder: a NN must earn its place
+::: {.notes}
+- Purpose: connect the hand computation with the tool that the students will use from next week on.
+- The left side is the complete training of the pixel network in PyTorch (after `import torch` and `from torch import nn`). Read it once from top to bottom.
+- `nn.Sequential` is the chain of layers. `nn.Linear(256, 64)` holds a weight matrix and a bias, initialised for us. Count the parameters: 18 627, as before.
+- `nn.CrossEntropyLoss` takes the logits. It contains the softmax and the logarithm in a numerically stable form. So the model has no softmax layer at its end.
+- The four lines of the loop. The forward pass computes the loss; while it runs, PyTorch records every operation in a graph. `loss.backward()` walks this graph in reverse order and fills the `.grad` field of every parameter. `opt.step()` changes the parameters.
+- `opt.zero_grad()`: PyTorch adds new gradients to the old ones. This is intended: it is the "gradients from two paths add" rule. So you must clear them once per step. Forgetting this line is the most common first bug.
+- The table maps each part of today to its PyTorch name. Nothing is new; the bookkeeping is automatic.
+- The graph is built again in every forward pass. So ordinary Python control flow, loops and conditions, can be part of the model.
+- For prediction, wrap the forward pass in `torch.no_grad()`. Then no graph is recorded, and the memory of the activations is free.
+- If you are late: skip this slide; the notebook of Week 7 introduces the same loop.
+:::
 
-- **mean → linear/Ridge → RF/GBM → NN**, every rung on the **same `GroupKFold` split** with the same preprocessing.
-- **Tabular descriptors** at small/medium $N$: tree ensembles are very hard to beat [@grinsztajn2022treesdl].
-- **Raw images/spectra:** the NN (with the right inductive bias, Week 7) is the only rung that learns features itself.
-- **Notebook** (Hall–Petch, test $R^2$): mean ≈ 0 · Ridge raw 0.80 · MLP 0.65 · RF 0.86 · GBM 0.88 · Ridge on $1/\sqrt{d}$ **0.91**.
+## Checkpoint: backprop {data-station="3"}
 
-:::: {.notes}
-- This slide connects today with last week. Draw the Week 5 ladder next to today's MLP.
-- The one point to land: "a neural network" is not a result; "a neural network that beats a tuned RF/GBM on the same GroupKFold split by X" is a result. That is the standard for the miniproject report. Here the NN does *not* earn its place.
-- An MLP is worth it with more data, smooth relationships, or as part of a larger differentiable model.
-- Misconception to preempt: "trees are old-fashioned." On tabular data they remain state of the art — robust to uninformative features and to non-smooth targets, while MLPs are biased towards smooth functions.
-- EM anchor: for the Week 5 defect classification on local-environment descriptors a GBM is the expected winner; from raw HAADF patches a CNN (Week 7) is the natural choice.
-- Transition: "So when exactly is a deep net the wrong tool?"
+::: {.claim}
+Three minutes, in pairs. A network $x\to$ one ReLU unit $\to$ identity output, squared error $\mathcal L=\tfrac12(\hat y-y)^2$.
+
+$x=2$, $w_1=0.5$, $b_1=0$, $w_2=-1$, $b_2=1$, target $y=1$.
+:::
+
+1. Forward pass: $z$, $a$, $\hat y$, $\mathcal L$? [→ $z=1$, $a=1$, $\hat y=0$, $\mathcal L=0.5$.]{.fragment}
+2. $\delta$ at the output, and $\partial\mathcal L/\partial w_2$? [→ $\delta_2=\hat y-y=-1$; $\;\partial\mathcal L/\partial w_2=\delta_2\,a=-1$.]{.fragment}
+3. $\delta$ at the hidden unit, and $\partial\mathcal L/\partial w_1$? [→ $\delta_1=w_2\,\delta_2\cdot[z>0]=1$; $\;\partial\mathcal L/\partial w_1=\delta_1\,x=2$.]{.fragment}
+4. The same with $w_1=-0.5$? [→ $z=-1$, the unit is **off**: $\delta_1=0$, no gradient for $w_1$ and $b_1$.]{.fragment}
+5. How many forward passes would finite differences need for this network? [→ 4 parameters: **8** passes. Backprop: one forward, one backward.]{.fragment}
+
+::: {.notes}
+- Procedure: give three minutes. This is the form of an exam task; do it slowly.
+- Case 1: z = w₁x + b₁ = 1. The ReLU passes it: a = 1. The output is w₂a + b₂ = −1 + 1 = 0. The loss is ½(0 − 1)² = 0.5.
+- Case 2: with identity output and squared error, δ at the output is ŷ − y = −1. The gradient of w₂ is δ times the activation that enters: −1 · 1 = −1. A gradient step raises w₂; then ŷ rises towards the target. Check the sign with the students.
+- Case 3: send δ back through w₂: −1 · −1 = 1. The unit is active, so the ReLU factor is 1. The gradient of w₁ is δ₁ times the input: 1 · 2 = 2. A step lowers w₁. Then a falls, and because w₂ is negative, ŷ rises. The signs are consistent.
+- Case 4: with w₁ = −0.5 the pre-activation is negative. The unit is off, a = 0, ŷ = 1, and the loss is 0 here. Change the target to see the point: the unit gets no gradient whatever the error is. That is the meaning of "an inactive ReLU unit passes zero gradient".
+- Case 5: two passes per parameter. For four parameters the difference is small. For 18 627 it is the difference between a second and a day.
+- Timing: 4 minutes in total. If you are late, do cases 1 to 3.
+:::
+
+<!-- ===== Act 4. Train ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 4 · Train
+:::
+::: {.act-question}
+How do we make it converge?
+:::
+::: {.xp data-xp="redline" data-focus="4"}
+:::
+
+## The training loop: mini-batch gradient descent {data-station="4"}
+
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Empirical risk** (Week 4): $\hat R(\theta)=\frac1N\sum_{i=1}^{N}\mathcal L\big(f_\theta(\mathbf x_i),y_i\big)$.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Mini-batch:** estimate the gradient from $B$ random rows: $\mathbf g=\frac1B\sum_{i\in\text{batch}}\nabla_\theta\mathcal L_i$.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Step:** $\theta\leftarrow\theta-\eta\,\mathbf g$. One pass through all rows is an *epoch*: $N/B$ steps.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Here:** $N=1\,354$ training rows, $B=64$: 22 steps per epoch. 100 epochs take less than a second.
+:::
+:::
+
+```python
+for epoch in range(epochs):
+    order = rng.permutation(N)                           # a new random order in every epoch
+    for s in range(0, N, B):
+        k = order[s:s + B]                               # the rows of this mini-batch
+        A, P = forward(W, b, X[k])                       # forward pass, keep the activations
+        gW, gb = backward(W, A, P, Y[k])                 # backward pass
+        for l in range(len(W)):
+            W[l] -= eta * gW[l];  b[l] -= eta * gb[l]    # gradient step
+```
+
+::: {.notes}
+- Write the four lines on the board. This is the loop of Week 4 with a new model inside.
+- Step 1: the goal is unchanged. Minimise the mean loss over the training rows.
+- Step 2: the full gradient needs all rows. A mini-batch of B random rows gives an estimate. It is unbiased: its mean is the full gradient. Its noise falls with 1/√B.
+- Why mini-batches? Cost: a step costs B rows, not N. Noise: the random component helps to leave flat regions and poor solutions. Hardware: a batch fills the memory of the GPU. Typical values are 16 to 256.
+- Step 3: shuffle the rows, cut them into batches, do one step per batch. One pass is an epoch. People report training time in epochs, so that data sets of different size can be compared.
+- Step 4: our numbers. Three training images have 1 354 labelled candidates. With a batch of 64 an epoch has 22 steps. The network is small; a training of 100 epochs takes less than a second on a laptop. That is why the demos of today can train in the browser.
+- The code is complete: these eight lines, the forward pass of Act 2 and the backward pass of Act 3 train every network of this lecture. Exercise 7 of the notebook.
+- The learning rate η is the most important hyperparameter. The next slide lets us try it.
+- The optimisers of Week 4 fit into the last line: momentum keeps a running mean of the gradients; Adam also divides each parameter's step by a running size of its gradient. The loop stays the same.
+- Difference to Week 4: the loss of a network is not convex. There are many minima, and the start matters. In practice the minima that SGD finds are of similar quality when the network is large enough. Nobody can promise the global minimum.
+:::
+
+## The learning rate decides: try it {data-station="4"}
+
+::: {.xp data-xp="train"}
+:::
+
+::: {.notes}
+- Purpose: the students see the four typical loss curves appear, on the real data, and connect each one with its cause.
+- The setting: the network 6 → 32 → 3 on the six descriptors. Training images A, C and D; the red curve is the new image B. The vertical axis is logarithmic. The dashed line is ln 3, the loss of a uniform guess. Each run takes about one second and starts from the same random weights.
+- Demo, step 1: SGD, η = 0.1, batch 32. Press "run". A healthy curve: a fast drop in the first epochs, then a slow descent to a training loss of 0.30. The loss on the new image follows and then flattens.
+- Demo, step 2: set η to 0.003 and run again. The old curve stays in grey. The new curve is above it at every epoch and ends at 0.45. The learning rate is too small. Nothing is wrong, it is only slow.
+- Demo, step 3: set η to 3. The curve jumps up and down and ends at 1.06, near ln 3. Each step overshoots the valley. Set η to 30: after four epochs the loss is "not a number". The run diverged.
+- Demo, step 4: choose Adam with η = 0.003. It ends at 0.28, a little below the best SGD run, with a learning rate that is 30 times smaller. Adam scales the step of each parameter with the size of its recent gradients. Then set Adam to η = 0.1: the curve is noisy and ends at 0.40. The good range of η depends on the optimiser: for Adam, start between 0.001 and 0.01.
+- Demo, step 5: back to SGD with η = 0.1, and set the inputs to "as measured". The descent is much slower: 0.58 after 100 epochs. The descriptors have different scales: `n_near` is a number like 4 to 8, `d_spread` a number like 0.05. The loss surface is a long narrow valley, and one learning rate cannot fit all directions. This was the condition number of Week 3.
+- Demo, step 6: batch size. Batch 8 has four times as many steps per epoch and ends lower, at 0.27. "All" gives a smooth curve and one step per epoch: 0.46 after 100 epochs.
+- Ask during step 1: "The red curve is below ln 3 after one epoch. What did the network learn first?" The class frequencies and the easy class, the substrate.
+- Watch the red curve in a long run with Adam: it turns up while the grey curve still falls. That is overfitting, Act 5.
+- The one point to land: before you change the architecture, look at the loss curve and get the learning rate right.
+- If you are late: do steps 1 to 4.
+:::
+
+## Four loss curves that you must recognise {data-station="4"}
+
+![Left: training loss of the network 6 → 32 → 3 with plain SGD and four learning rates. Right: the same learning rate, with standardised inputs and with the inputs as measured.](img/fig_lr.png){width="84%" fig-alt="Loss curves on logarithmic axes: a slow curve for a small learning rate, good curves for medium rates, a curve that rises again for a large rate; and a slower curve for inputs that are not standardised"}
+
+| What you see | Cause | What to do |
+|---|---|---|
+| a slow, smooth descent (blue) | η too small | raise η by a factor of 3 to 10 |
+| loss rises, jumps, or `nan` (red) | η too large | lower η; clip the gradient |
+| loss stays at $\ln K$ | bug, dead units, wrong labels or input scale | overfit one small batch first |
+| training falls, validation rises | overfitting | Act 5 |
+
+::: {.notes}
+- Purpose: the diagnostic table for the practice. This is must-know statement 9.
+- The left plot shows stored runs with the code of this lecture. After 100 epochs the training loss is 0.52 for η = 0.003, 0.37 for η = 0.03, 0.36 for η = 0.3, and 1.08 for η = 3.
+- The blue curve: correct, and too slow. It will arrive, after ten times as many epochs.
+- The green and the yellow curve: the useful range. It is wide, about a factor of 10. That is typical: you need the right order of magnitude, not the third digit.
+- The red curve: it falls in the first epoch and then climbs back to ln 3. The steps are so large that the hidden units are pushed into the off state. A network of dead ReLU units outputs a constant, and a constant gives the loss of the class frequencies.
+- The right plot: the same learning rate with inputs as measured. After 100 epochs the loss is 0.75, against 0.36 with standardised inputs. The next slide is about this.
+- Row 3 of the table: when the loss does not move at all, it is usually not the learning rate. Test the code: take 16 rows and train on them only. A correct network reaches a loss near zero on 16 rows in a short time. If it cannot, there is a bug in the model, the loss or the data pipeline.
+- How to choose η in practice: try 10⁻¹, 10⁻², 10⁻³ and 10⁻⁴ for a few epochs each, and look at the curves. Or use a learning-rate range test: raise η step by step during one short run and take a value a little below the point where the loss starts to rise [@smith2017cyclical].
+- A schedule helps at the end: lower η by a factor of 10 when the validation loss stops falling, or use a cosine decay.
+- Always plot the loss on a logarithmic axis, and always plot training and validation together.
+:::
+
+## Standardise the inputs {data-station="4"}
+
+:::: {.columns}
+::: {.column width="50%"}
+| Network 3 → 32 → 3 on the raw fit values `amp`, `bg`, `sigma` | random folds |
+|---|---|
+| inputs as measured (counts of $10^6$) | 68.9 % |
+| inputs standardised | 93.8 % |
+
+**Why it matters**
+
+- $z=\mathbf w^\top\mathbf x+b$: an input of $10^6$ saturates or kills every unit at the start
+- different scales → a narrow valley → no single good η
+- the initialisation rules assume inputs of order 1
+:::
+::: {.column width="50%"}
+**How**
+
+1. For each input column: subtract the mean, divide by the standard deviation.
+2. Compute mean and standard deviation on the **training rows only** (Week 4: preprocessing leakage).
+3. Apply the same two numbers to validation and test rows.
+
+**Images:** one mean and one std for *all* pixels, or for each patch.
+
+[The per-patch version also removes gain and offset. It is a hand-made invariance, like `I_rel` in Week 5.]{.muted}
+:::
 ::::
 
-## When NOT to use a deep net for EM data
+::: {.notes}
+- Purpose: a short slide for the most common reason why a first network does not train.
+- The experiment: the three raw fit values of Week 5, peak height, background and width. The first two are detector counts of the order of a million. The same network, the same optimiser, the same folds. With the inputs as measured: 68.9 %. With standardised inputs: 93.8 %.
+- Why? Look at the first layer. The initial weights are of order 0.5. An input of 10⁶ gives a pre-activation of 10⁵ to 10⁶. A ReLU unit is then either off for all rows, or it passes a huge number to the next layer. The softmax at the end is saturated, and the gradients are zero or enormous.
+- A tree does not care about the scale of an input: a threshold on counts or on millions of counts is the same split. Week 5 said "trees need no scaling". Networks do. This is one practical difference between the two model families.
+- The procedure has three steps, and step 2 is the leakage rule of Week 4. The mean and the standard deviation are parameters of the pipeline. Fit them on the training rows. With grouped folds: on the training images.
+- For images there are two options. Global: one mean and one standard deviation for all pixels of the training set. Per patch: each patch gets its own. The global version keeps the absolute intensity. The per-patch version removes it.
+- Which one is right depends on the physics. With an uncalibrated detector the absolute intensity differs from image to image, as Week 5 showed: a factor of 4.3 between our four images. So we standardise each patch. Act 5 shows what happens with the global version: 97 % on random folds and 67 % on a new image.
+- Notice the admission in the last line. The network learns its own features, but we still removed gain and offset by hand, before the network saw the data. "No hand-made descriptors" is not the same as "no prior knowledge".
+- The 93.8 % is a random-fold number on raw intensities. Week 5 showed that such a model identifies the image. It is on this slide only to show the effect of the scaling.
+- The one point to land: inputs of order 1, statistics from the training rows.
+:::
 
-- **Small tabular data** ($N < 200$ specimens): Ridge or GBM almost always generalises better.
-- **Known physics** ($H \propto d^{-1/2}$): embed it rather than learn it.
-- **Mandatory interpretability:** white-box models (Hall–Petch, CALPHAD) when the mechanism is known.
-- **Images as flat vectors:** a dense layer on 1024×1024 pixels needs $\sim10^9$ weights — wrong architecture → CNN (Week 7).
-- **Universal approximation** says a wide net *can* represent any continuous function — not that GD finds it, that your data suffice, or that it survives distribution shift.
+## Initialisation: break the symmetry, keep the scale {data-station="4"}
 
-:::: {.notes}
-- Students at MSc level often over-engineer. Spend a moment on each case.
-- The one point to land: the right model is the simplest one that explains the data honestly. Complexity is justified by validation, not by trend — and not by the UAT, which is an existence theorem, not a constructive one.
-- Misconception to preempt: "a deep net looks more impressive in a report." The examiner will ask: did you compare to a linear baseline, and did the deep net win on the honest test set?
-- Distribution shift: a denoiser trained on Titan data at 300 kV may fail on ARM data at 80 kV because the noise statistics differ — a data problem, not an architecture problem.
-- EM anchor: Hall–Petch with 60 samples → analytic $1/\sqrt{d}$. Steel hardness from 20 compositional features and 5000 samples → MLP can be justified. 4D-STEM with 200 × 200 probe positions of 128 × 128 patterns → CNN (Week 7).
-- Transition: "Put it all together into one recipe."
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **All weights zero (or equal):** all hidden units compute the same value and get the same gradient. They stay identical. → random start.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **How large?** For $z=\sum_{i=1}^{D_\text{in}}w_ia_i$ with independent, zero-mean $w_i$: $\;\operatorname{Var}(z)=D_\text{in}\operatorname{Var}(w)\,\mathbb E[a^2]$.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Keep the scale from layer to layer:** tanh: $\operatorname{Var}(w)=\dfrac{1}{D_\text{in}}$ (Xavier / Glorot, 2010).
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **ReLU** sets half of the values to zero, $\mathbb E[a^2]=\tfrac12\operatorname{Var}(z)$: $\;\operatorname{Var}(w)=\dfrac{2}{D_\text{in}}$ (He, 2015).
+:::
+:::
+
+```python
+W = rng.normal(0, np.sqrt(2 / D_in), size=(D_in, D_out))     # He initialisation for a ReLU layer
+b = np.zeros(D_out)
+```
+
+::: {.notes}
+- Write the four lines on the board. This is must-know statement 7.
+- Step 1, the symmetry. Suppose all weights start at zero. Then every hidden unit of a layer computes the same number. In the backward pass they all get the same δ and the same gradient. After the step they are still equal. The layer has M units and behaves like one. Random initial weights break this symmetry. The biases can start at zero.
+- Step 2, the scale. A pre-activation is a sum of D_in terms. If the weights are independent with mean zero, the variances add. So the variance of z is D_in times the variance of a weight times the mean square of the incoming activations.
+- Step 3: we want the variance to stay the same from layer to layer. Otherwise the signal grows or shrinks by a constant factor per layer, which is an exponential in the depth. Near zero tanh is close to the identity, so E[a²] ≈ Var(z) of the layer before. The condition is D_in · Var(w) = 1. Glorot and Bengio also considered the backward pass and proposed 2/(D_in + D_out), the mean of the two conditions [@glorot2010xavier].
+- Step 4: a ReLU unit is zero for half of its inputs. So the mean square of its output is half the variance of its input. To compensate, the weights need twice the variance: 2/D_in. This is the He initialisation [@he2015delving].
+- The code: one line. For the first layer of the pixel network, D_in = 256, so the standard deviation of the weights is √(2/256) = 0.09. This rule assumes that the inputs have a variance of about 1: the last slide.
+- PyTorch's `nn.Linear` uses a rule of this family by default. So you rarely write this line. You need the argument when a deep network does not start to train, and when you build a layer of your own.
+- The next slide tests the rule with real patches and a network of 12 layers.
+- Misconception: "the initial weights do not matter, training will fix them." For a deep network a wrong scale gives gradients of 10⁻⁷ or 10⁷ in the first layers. Training does not start.
+:::
+
+## Signal and gradient through 12 layers {data-station="4"}
+
+::: {.xp data-xp="init"}
+:::
+
+::: {.notes}
+- Purpose: see the variance argument of the last slide at work, in both directions.
+- The setting: a network with 12 hidden layers of 64 units, at the start, before any training step. The input is 160 real patches of image B. Left: the spread of the activations in each layer after one forward pass. Right: the size of the gradient of each weight matrix after one backward pass. Both axes are logarithmic. The slider sets the scale s of the random weights: Var(w) = s²/D_in.
+- Demo, step 1: tanh, s = 1 (the button "Xavier"). The blue bars are level, and so are the red bars. Every layer gets a signal and a gradient of similar size.
+- Demo, step 2: tanh, move s down to 0.5. The activations shrink by a constant factor per layer: a straight line on the logarithmic axis. In layer 12 almost nothing of the input is left. The gradient of the first layers is tiny.
+- Demo, step 3: tanh, move s up to 3. The activations saturate near ±1; the bars are flat but the units carry little information. The gradient grows from layer 12 to layer 1: an exploding gradient.
+- Demo, step 4: ReLU, s = 1. The activations shrink: with ReLU, Xavier is too small by the factor √2 per layer. Press "He": s = 1.41, and the bars are level again. This is step 4 of the derivation.
+- Demo, step 5: sigmoid, s = 1. The activations look fine, around 0.1 to 0.2 of spread. The gradients fall by more than six orders of magnitude from layer 12 to layer 1. No choice of s repairs it: the derivative of the sigmoid is at most 0.25. Try the slider. This is the vanishing gradient of the next slide.
+- Ask at step 5: "The forward pass looks healthy. Why does the network not learn?" Because learning needs the backward pass, and the backward pass multiplies by σ′ in every layer.
+- The read-out under the plots gives the two numbers: the activation spread in the first and the last layer, and the ratio of the first and the last gradient.
+- The one point to land: a network must pass signals forward and gradients backward without a systematic gain or loss per layer. Initialisation and activation decide this before the first step.
+:::
+
+## Vanishing and exploding gradients {data-station="4"}
+
+:::: {.columns}
+::: {.column width="48%"}
+**The backward pass is a product**
+
+$$\boldsymbol\delta^{(1)}=\Big[\prod_{\ell=1}^{L-1}\operatorname{diag}\!\big(\sigma'(\mathbf z^{(\ell)})\big)\,\big(\mathbf W^{(\ell+1)}\big)^{\!\top}\Big]\boldsymbol\delta^{(L)}$$
+
+- each layer contributes one factor
+- factors below 1: the gradient **vanishes**; the first layers do not learn
+- factors above 1: it **explodes**; the loss jumps, then `nan`
+- sigmoid: $\sigma'\le 0.25$, so 12 layers give at most $0.25^{12}\approx 6\cdot10^{-8}$
+:::
+::: {.column width="52%"}
+| Cure | How it helps |
+|---|---|
+| ReLU | $\sigma'=1$ for active units |
+| He / Xavier initialisation | factor ≈ 1 at the start |
+| normalisation layers | keep the scale *during* training |
+| residual connections (Week 7) | a path where the factor is exactly 1 |
+| gradient clipping | limits the step when it explodes |
+| standardised inputs | the first factor is of order 1 |
+:::
 ::::
 
-<!-- ===== §8. Synthesis ===== -->
+::: {.notes}
+- Purpose: name the problem that kept deep networks from working for twenty years, and list the cures. This is must-know statement 8.
+- The formula is the delta recursion of Act 3, applied L − 1 times. The gradient at the first layer is the gradient at the output times one matrix and one mask per layer.
+- A product of many factors is unstable. If the typical factor is 0.5, twelve layers give 0.0002. If it is 2, they give 4 000. Only a factor near 1 survives depth.
+- The sigmoid case: its derivative is at most a quarter, and that only at z = 0. Twelve layers give at most 6 · 10⁻⁸ from the activation alone. The demo, where the weight matrices contribute too, showed 5 · 10⁻⁷. The first layers get no signal; the network learns in its last layers only, on top of random features.
+- The exploding case shows up in the loss curve: sudden jumps, then "not a number". It is common in recurrent networks and with a learning rate that is too large.
+- The cures, in the order of their importance. ReLU removes the systematic factor of the activation. A correct initialisation sets the factor of the weight matrices to about 1 at the start. Normalisation layers keep it there while the weights change; the next slide has one line on them. Residual connections add the input of a block to its output, so there is a path with factor 1; they made networks with a hundred layers trainable, and they are part of Week 7.
+- Gradient clipping is a safety belt: if the norm of the gradient is above a threshold, scale it down to the threshold. It does not cure the cause.
+- For our networks of today, with one or two hidden layers, none of this is critical. It becomes critical from about ten layers on. A U-Net for segmentation has twenty or more.
+- Historical note: the vanishing gradient was analysed in the early 1990s. The combination of ReLU, good initialisation and, later, normalisation and residual connections is what changed between 1990 and 2015. Not the idea of backpropagation.
+:::
 
-## The complete training recipe
+## Optimiser and normalisation: the defaults {data-station="4"}
 
-1. **Architecture:** 2–3 hidden layers, 32–128 units, ReLU.
-2. **Initialise:** He for ReLU (framework default), never zero.
-3. **Normalise inputs:** `StandardScaler` fit on train only.
-4. **Sanity checks:** initial loss, overfit one batch, LR range test.
-5. **Train:** Adam $\eta = 10^{-3}$, batch 32–64, early stopping on validation loss.
-6. **Evaluate honestly:** same `GroupKFold` split, RF/GBM baseline alongside.
+| Choice | Default | Why | Watch out |
+|---|---|---|---|
+| optimiser | Adam or AdamW, $\eta=10^{-3}$ | one step size per parameter; works over a wide range of η | generalises a little worse than tuned SGD with momentum |
+| batch size | 32 to 128 | gradient noise helps; fits the memory | very small batches: noisy statistics |
+| schedule | lower η when the validation loss stops falling | fast at the start, precise at the end | – |
+| BatchNorm | after each layer of a CNN | keeps activations at scale 1 during training | needs large batches; behaves differently in training and prediction |
+| LayerNorm / GroupNorm | transformers; small batches | normalises inside one sample | – |
 
-:::: {.notes}
-- This is the practical recipe students will use in their miniproject. Nothing here is new: every step maps to a concept from Weeks 2–5 or from earlier today.
-- Misconception to preempt: "neural networks have their own validation rules." They do not — GroupKFold, train/val/test split, no leakage apply without exception.
-- EM anchor: the Week 6 notebook follows this recipe on the Hall–Petch dataset. A fuller worked scenario (4-feature hardness MLP) is on a backup slide.
-- Forward link: Week 7 adds one more step — choosing dense MLP (tabular) vs CNN (images).
-- Transition: "Here is the notebook that puts it into practice."
-::::
+::: {.claim}
+Start with the defaults. Change one thing at a time, and judge it on the validation curve.
+:::
 
-## Self-study notebook: `week06_tiny_mlp.ipynb`
+::: {.notes}
+- Purpose: a compact reference, so that the students have reasonable starting values. Do not go through every cell.
+- Adam [@kingma2015adam]: the optimiser of Week 4. It keeps a running mean of the gradient and of its square, and divides. The effect is one learning rate per parameter. It is forgiving: 10⁻³ works for most networks. AdamW is Adam with a correct form of weight decay; it is the usual choice today.
+- SGD with momentum often reaches a slightly better final result on image tasks, but it needs a tuned learning rate and schedule. Use it when you have the time to tune.
+- Batch normalisation [@ioffe2015batch]: it standardises the output of each unit over the mini-batch, and then applies a learned scale and shift. It keeps the activations at scale 1 while the weights change, so deep networks train faster and with larger learning rates.
+- Two things to know about BatchNorm. In training it uses the statistics of the current batch; in prediction it uses running averages. So you must switch the model to evaluation mode, `model.eval()`, before you predict. Forgetting this is a classic bug. And it needs batches that are large enough for stable statistics. Large microscopy images often allow a batch of 1 or 2 only; then BatchNorm is a poor choice.
+- LayerNorm [@ba2016layer] and GroupNorm [@wu2018group] compute the statistics inside one sample, so they do not depend on the batch size. GroupNorm is the usual choice for U-Nets on large images; LayerNorm is the choice in transformers, Week 10.
+- The claim at the bottom is a working rule. A network has many settings. Change one, look at the validation curve, keep it or revert it. Write the settings down: Week 1 said that an experiment without a record cannot be repeated.
+- If you are late: skip this slide and point to it as a reference for the mini-project.
+:::
 
-- **Notebook:** `notebooks/week06_tiny_mlp.ipynb` — CPU only, < 1 min.
-  - Ridge on $1/\sqrt{d}$ vs MLP on raw $(d, T)$, plus RF/GBM on the same split.
-  - **Manual backprop vs autograd vs central differences** on the worked example (relative error < $10^{-8}$).
-  - Exercise: width and activation (ReLU vs tanh).
-- [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ECLIPSE-Lab/public_presentations/blob/main/data_science_for_em/notebooks/week06_tiny_mlp.ipynb) — complete before Week 7.
+## Checkpoint: training {data-station="4"}
 
-:::: {.notes}
-- Point out that the gradient-check part uses exactly the numbers of the worked example: students can compare the printout with their board notes.
-- The one point to land: the notebook is the hands-on version of three slides: worked backprop, gradient checking, baseline ladder. The Week 7 CNN notebook assumes you can read a loss curve and trust `backward()`.
-- Misconception to preempt: "PyTorch is only for GPUs." Everything here runs on a laptop CPU in seconds.
-- Transition: "Let me summarise."
-::::
+::: {.claim}
+Two minutes, in pairs. What do you check first?
+:::
 
-## Summary: the week in six points
+1. Three classes; the loss starts at 1.10 and stays at 1.10. [→ **A bug or dead units.** Train on 16 rows: can the network fit them?]{.fragment}
+2. The loss falls for 3 epochs, then jumps to `nan`. [→ **η too large** (or inputs not standardised). Lower η by 10.]{.fragment}
+3. The loss falls smoothly and is still falling after 300 epochs. [→ **η too small.** Raise it, or use Adam.]{.fragment}
+4. All weights start at 0.01. After training, all 32 hidden units have equal weights. [→ **The symmetry was never broken.** Use random initial weights.]{.fragment}
+5. A network with 15 sigmoid layers: the last layers change, the first ones do not. [→ **Vanishing gradient.** ReLU, He initialisation, normalisation, residual connections.]{.fragment}
+6. You standardise with the mean of *all* rows, then split. [→ **Preprocessing leakage** (Week 4). Fit the statistics on the training rows.]{.fragment}
 
-- **Neuron** $\sigma(\mathbf{w}^\top\mathbf{x} + b)$; **MLP** = composed layers; **nonlinearity** makes depth meaningful. ReLU inside; matched output/loss.
-- **Backprop** = reverse-mode autodiff: store activations, run $\boldsymbol\delta^{(\ell)} = \sigma'(\mathbf{z}^{(\ell)})\odot\mathbf{W}^{(\ell+1)\top}\boldsymbol\delta^{(\ell+1)}$; weight gradient $\boldsymbol\delta\,\mathbf{a}^\top$; cost ≈ one forward pass.
-- **Verify** with central finite differences (float64, relative error).
-- **Trainability:** ReLU, **He/Xavier init**, **batch/layer norm** keep per-layer factors ≈ 1; clip as a safety net.
-- **Diagnostics:** train + val loss curves, LR range test, initial loss, overfit one batch.
-- **Honesty:** same GroupKFold split, RF/GBM baseline; a NN must earn its place.
+::: {.notes}
+- Procedure: give two minutes, then reveal one by one. Each case maps to a row of the diagnostic table or to a slide of this act.
+- Case 1: 1.10 is ln 3. The network predicts the uniform distribution and does not move. The first test is always the small batch: 16 rows, many steps. If the loss does not go to zero, look for the bug. Typical causes: the labels are shuffled against the inputs; the gradient is not applied; all ReLU units are dead after a first huge step.
+- Case 2: divergence. The first reaction is a smaller learning rate. If it happens at the very first step, look at the input scale.
+- Case 3: a healthy curve that is too slow. This is the cheapest problem to have.
+- Case 4: students often answer "the learning rate". The point is the symmetry: equal weights get equal gradients.
+- Case 5: the demo of this act. Ask which cure they would try first: change the activation.
+- Case 6: the leak is small here, but it is a leak. With grouped folds the difference between images is exactly what the test should measure; statistics from the test image hide a part of it.
+- Timing: 3 minutes. If you are late, do cases 1, 2 and 4.
+:::
 
-:::: {.notes}
-- Use this slide as a closing recap and as an orientation for students who fell behind.
-- The one point to land: neural networks fit entirely inside the ERM + gradient descent framework from Week 4; backprop makes the gradient cheap; init/normalisation/diagnostics make the optimisation work; the baseline ladder keeps us honest.
-- Pacing note: at most 2 minutes; ask for questions before the must-know slide.
-- Transition: "The exam-level core, in ten lines."
-::::
+<!-- ===== Act 5. Validate ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 5 · Validate
+:::
+::: {.act-question}
+Does it beat the ladder on a new image?
+:::
+::: {.xp data-xp="redline" data-focus="5"}
+:::
+
+## A network can learn the training rows by heart {data-station="5"}
+
+::: {.xp data-xp="overfit"}
+:::
+
+::: {.notes}
+- Purpose: show overfitting as a process in time, and the point where early stopping stops.
+- The setting: stored training runs from the code of this lecture. Training images A, C and D: 1 354 rows. The red curve is the loss on image B. Both axes are logarithmic. The start-up view is the largest network on the six descriptors: 6 → 256 → 256 → 3, with 68 355 parameters. That is 50 parameters for each training row.
+- Demo, step 1: read the start-up view. The grey training loss falls and falls, to 0.025 after 600 epochs. The red curve has its minimum at epoch 10, with a loss of 0.33 and 90.2 % accuracy. Then it rises, to 1.55 at epoch 600; the accuracy falls to 82.2 %. The network spends 590 epochs to learn the 1 354 rows by heart.
+- Ask: "The training loss is still falling. When do you stop?" At the green line. This is early stopping.
+- Demo, step 2: choose the small network 6 → 8 → 3, 83 parameters. The two curves stay together: 0.44 at the best epoch and 0.47 at the end. A small network cannot learn the rows by heart. Capacity controls the overfitting, as the depth of a tree did.
+- Demo, step 3: back to the large network; set the weight decay to 0.001. The training loss stops at 0.19 and does not go to zero. The red minimum moves to epoch 140 and is lower: 0.31. The rise at the end is much smaller. Weight decay is a brake on the size of the weights.
+- Demo, step 4: switch the input to "256 pixels", middle network, no weight decay. The training loss goes to 10⁻⁴ and below: every training patch is classified with full confidence. The red loss doubles, from 0.14 at epoch 12 to 0.30. But the accuracy stays near 95 %. The network does not make many more errors; it makes its errors with more confidence. The cross-entropy punishes that.
+- That is a general observation: the loss overfits before the accuracy does. If you need probabilities, watch the loss.
+- The note in the widget is important. Here the stopping epoch is read from image B, which is also the test image. That is a leak, by the rule of Week 4. In real work, hold out a validation image for the stopping decision, and keep the test image for the final number. Exercise 9 of the notebook does it correctly.
+- Zhang and co-workers showed in 2017 that standard networks can fit even random labels perfectly [@zhang2017rethinking]. So a training loss of zero says nothing about what the network learned.
+- The one point to land: plot both curves. The training curve tells you whether the optimisation works; only the validation curve tells you when to stop.
+:::
+
+## Three brakes: early stopping, weight decay, dropout {data-station="5"}
+
+| Brake | What it does | In the update | Our numbers (image B) |
+|---|---|---|---|
+| **early stopping** | stop at the minimum of the *validation* loss; keep the best weights | – | 6 → 256 → 256 → 3: loss 0.33 at epoch 10, 1.55 at epoch 600 |
+| **weight decay** (L2) | adds $\tfrac{\lambda}{2}\lVert\mathbf w\rVert^2$ to the loss: small weights, smooth function | $\mathbf w\leftarrow\mathbf w-\eta\,(\mathbf g+\lambda\mathbf w)$ | λ = 0.001: best loss 0.31; end 0.48 |
+| **dropout** | sets a random fraction $p$ of the hidden units to zero in each step | training only | – (backup slide) |
+| **a smaller network** | fewer units, fewer layers | – | 6 → 8 → 3: 0.44 → 0.47, no rise |
+| **more data, augmentation** | more rows; transformed copies of the rows (Week 8) | – | Act 6 |
+
+::: {.claim}
+All of them trade a higher training loss for a lower loss on new data: the bias–variance trade-off of Week 4.
+:::
+
+::: {.notes}
+- Purpose: the regularisers of a network in one table, each with its mechanism. This is the first half of must-know statement 10.
+- Early stopping: the cheapest one. Evaluate the validation loss after every epoch. Keep a copy of the weights with the best value. Stop when it has not improved for some epochs, the "patience". It costs nothing extra, and it also saves compute. Every training should use it.
+- Weight decay: the ridge penalty of Week 4, for networks. The gradient gets the extra term λw. So in every step each weight shrinks by the factor (1 − ηλ), unless the data push it back. Large weights mean steep functions and confident predictions; the penalty keeps both small. The biases are usually not decayed.
+- For Adam, use the AdamW form: it applies the shrinking directly to the weights and not through the adaptive gradient [@loshchilov2019decoupled].
+- Dropout [@srivastava2014dropout]: in each training step, a random set of hidden units is switched off. The network cannot rely on single units; it must spread the information. In prediction all units are on. The effect is like averaging many thinned networks: an ensemble idea, a relative of the random forest. It needs `model.eval()` for prediction, like BatchNorm. Details on a backup slide.
+- A smaller network: the direct way to lower the variance. Modern practice often prefers a large network with strong regularisation, because it is easier to optimise.
+- More data: the only brake that does not cost bias. When you cannot record more, augmentation produces transformed copies: rotated, shifted, noisy. It is the topic of Week 8, and it appears in Act 6 today.
+- The numbers in the right column are those of the last demo.
+- The common principle is the last line. Each brake makes the training fit worse on purpose.
+- Misconception: "a training accuracy of 100 % means the network is good." It means the network is large enough. Look at the validation.
+:::
+
+## Weight decay makes the weights readable {data-station="5"}
+
+![First-layer weights of the pixel network 256 → 64 → 32 → 3, trained on images A, C and D. Each tile is one hidden unit: its 256 weights as a 16 × 16 picture (red positive, blue negative). The 24 units with the largest weights are shown.](img/fig_weights.png){width="92%" fig-alt="Two rows of weight pictures: without weight decay they look like noise, with weight decay they show smooth blobs at the positions of neighbouring atom columns"}
+
+::: {.claim}
+Same data, same network. Without decay the weights keep their random start. With decay only what the data support remains, and the score is not lower.
+:::
+
+::: {.notes}
+- Purpose: show what weight decay does inside the network, and prepare the look into the first layer in Act 6.
+- Each tile is one hidden unit of the first layer. A unit has 256 weights, one for each pixel of the patch. So we can draw the weights as a picture of 16 × 16 pixels. Red means: a bright pixel here raises the activation. Blue means: it lowers it.
+- Top row, no weight decay, 60 epochs. The tiles look like noise. The network started from random weights, and gradient descent changed them only as much as necessary. The random start is still there. On image B: 94.7 %, loss 0.21. The training loss is 0.0003.
+- Bottom row, weight decay 0.1, 150 epochs. Now the tiles show structure: spots at regular distances. The decay removed every weight that the data did not support, step by step. What is left is what the network needs. On image B: 96.0 %, loss 0.16. The training loss is 0.14: training and new image are close together.
+- The sum of the squared weights of the first layer fell from 145 to 1.6. And 10 of the 64 units have weights of exactly zero in practice: the network uses 54 units and switched the rest off. Weight decay did a model selection.
+- So for this task the weight decay is free: a slightly better score, a much better loss, and a model that we can inspect. This is not always so; too much decay underfits. The value 0.1 is large; it works here because the task is easy for this network.
+- A subtle point for discussion: both networks reach about the same accuracy. So the noise in the top row does little harm on these images. It is in directions of the pixel space where the data have little variance. But it is also the part that reacts to things the training set never showed.
+- Forward link: Act 6 looks at the bottom row in detail, and asks what these spots are.
+- If you are late: skip this slide; show the bottom row in the "features" demo of Act 6.
+:::
+
+## The ladder of Week 5, with new rungs {data-station="5"}
+
+::: {.xp data-xp="errors"}
+:::
+
+::: {.notes}
+- Purpose: the honest comparison. All models on identical folds, random folds against a new image, and a look at where the errors are.
+- The table on the right is the baseline ladder. Grey bar: random 5-fold. Red bar: leave one image out. The networks are means of three random starts. Click a row to see its errors on image B.
+- Demo, step 1: click "logistic regression, 6 descriptors". 74.5 % on a new image. Many errors in the film.
+- Demo, step 2: click "random forest, 6 descriptors": 84.0 %, the result of Week 5. Then "network 6-32-3": 83.9 %. Compare the two error maps: they look alike. Over all four folds each model makes about 310 errors, and 218 of them are the same candidates. The errors sit at the two interfaces and in the film. Two very different models make mostly the same errors, because the errors come from the descriptors: at an interface the neighbourhood is mixed.
+- Demo, step 3: click "logistic regression, 256 pixels": 94.0 %. Then "network 256-64-32-3": 94.1 %. Then "random forest, 256 pixels": 95.7 %. The substrate is free of errors, and the film nearly so. Most of the remaining errors are "no column" candidates near the film that the model calls "film".
+- Ask: "Which step of the ladder gave the 10 points?" Not the network. The change of the input, from 6 descriptors to 256 pixels. On the pixels a linear model is as good as the network.
+- Demo, step 4: click the last row, "256 pixels, raw counts". 97.4 % on random folds, 67.1 % on a new image. A gap of 30 points. This is the leak of Week 5 again: the absolute counts identify the image. The per-patch standardisation is what makes the pixel input transferable.
+- The gap between the grey and the red bar is the price of the honest question. For the descriptor models it is 3 points; for the pixel models 1 to 3 points; for the raw counts 30 points. A small gap means: the features do not know which image they come from.
+- The numbers are the output of xp/prep/make_nets.py; the script prints them.
+- The one point to land: compare on identical grouped folds, and look at the errors on the image.
+:::
+
+## A network must earn its place {data-station="5"}
+
+![The complete ladder. Random 5-fold against leave-one-image-out (four images). Networks: mean of three random starts.](img/fig_ladder.png){width="88%" fig-alt="Horizontal bars for eight models: on six descriptors the forest and the network both reach 84 percent on a new image; on 256 pixels logistic regression, network and forest reach 94 to 96 percent; the network on raw counts falls from 97 to 67 percent"}
+
+::: {.claim}
+Six descriptors: network 83.9 % = forest 84.0 %. Pixels: network 94.1 % = linear model 94.0 %; forest *95.7 %*. The input gave the 10 points.
+:::
+
+::: {.notes}
+- Purpose: the conclusion of the comparison, as a rule for the students' own work. This is the second half of must-know statement 10.
+- Read the figure in three blocks. Block 1, six descriptors: the linear model has 74.5 %, the forest 84.0 %, the network 83.9 %. A non-linear model is needed; which one does not matter.
+- Block 2, 256 pixels: linear 94.0 %, network 94.1 %, forest 95.7 %. All three are 10 points above block 1. And the simplest model, the linear one, is enough.
+- Block 3, raw counts: the network learns the image and not the columns.
+- So did the network "beat the ladder", as last week's slide asked? On the same input, no: it equals the forest. With the new input, every model beats the old ladder, and the forest is still on top.
+- Why is the forest so strong here? We have 1 934 rows. Tree ensembles are very good on small tables, and a patch of 256 standardised numbers is a small table. Grinsztajn and co-workers found the same on many benchmark tables [@grinsztajn2022treesdl].
+- Why did the pixels help so much? The patch contains everything that the six descriptors contain, and more: the shape of each column, the weak sublattice between the bright columns, the local background. The descriptors were a lossy summary. Our design in Week 5 lost information.
+- When does a network earn its place? When the input is large and has structure that an architecture can use: full images, spectra, 4D-STEM patterns. Then the network does not get a patch that is already centred and scaled; it finds the objects itself. That needs a network with the right structure, and that is Week 7.
+- The rule for your own project: always build the ladder. Majority class, a linear model, a tree ensemble, then the network. All on the same grouped folds. If the network is not better than the forest, use the forest: it is faster, it needs no tuning, and Week 5 showed how to explain it.
+- One more thing that this figure hides: it shows only the images as recorded. Act 6 changes the images.
+- The one point to land: the representation of the input is a stronger lever than the model on top.
+:::
+
+## Checkpoint: validation {data-station="5"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. Training loss 0.001, validation loss 0.9 and rising. Two things to do? [→ **Early stopping** at the validation minimum; **weight decay**, a smaller network, or more data.]{.fragment}
+2. You choose the stopping epoch on the test image and report the accuracy at that epoch. [→ **A leak** (Week 4): the test image took part in a decision. Use a validation image.]{.fragment}
+3. The loss on the new image doubles, the accuracy does not change. [→ **Over-confidence:** the same errors, with higher probability. It matters when you use the probabilities.]{.fragment}
+4. A colleague reports 97 % for a network on raw image patches, random split. Your question? [→ **"What is the score on a new image?"** Here: 67 %.]{.fragment}
+5. Forest 84.0 %, network 83.9 % ± 0.7 on the same folds. Which one do you use? [→ **The forest:** equal score, no tuning, fast, explainable.]{.fragment}
+
+::: {.notes}
+- Procedure: give two minutes, then reveal one by one.
+- Case 1: the standard picture of overfitting. Order of the actions: early stopping first, it is free.
+- Case 2: the students know the rule from Week 4; here it comes in a new form. Any decision that uses data is part of the training: the stopping epoch, the learning rate, the number of units, the weight decay. All of them need a validation set that is not the test set. With four images: two for training, one for validation, one for test, and rotate.
+- Case 3: the pixel network in the overfitting demo. For a yes/no decision at threshold 0.5 it does not matter. For a decision with costs, or for an autonomous experiment that uses the confidence, it matters. Week 11.
+- Case 4: the same question as in Week 5. A random split of candidates from a few images measures how well the model knows these images.
+- Case 5: the ± 0.7 is the standard deviation over three random starts. A network result without the spread over random starts is one sample of a random variable. The difference of 0.1 points is far inside the noise.
+- Timing: 3 minutes. If you are late, do cases 1, 2 and 4.
+:::
+
+<!-- ===== Act 6. Features ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 6 · Features
+:::
+::: {.act-question}
+What did the network learn, and what not?
+:::
+::: {.xp data-xp="redline" data-focus="6"}
+:::
+
+## What did the first layer learn? {data-station="6"}
+
+::: {.xp data-xp="features"}
+:::
+
+::: {.notes}
+- Purpose: open the network and look at its learned features. This is the explainability part of today, the relative of the importances and SHAP values of Week 5.
+- The network: 256 → 64 → 32 → 3 with weight decay 0.1, trained on images A, C and D. Left: the 64 hidden units of the first layer, sorted by the size of their weights. Each tile shows the 256 weights of one unit as a picture. Right: image B, the image that the network has never seen. A yellow dot means that the selected unit is active for this candidate; a larger dot is a larger activation.
+- Demo, step 1: click the first tiles one after the other, and watch image B. Some units light up in the substrate only, some in the film, some in the amorphous layer. Each unit is a detector for one local pattern.
+- Demo, step 2: choose a unit that is active in the film. Look at its weight picture: red spots at the places where a film patch has columns, blue spots where a substrate patch has them. The unit computes a weighted sum of the pixels with this pattern. The sum is large when the patch looks like the red pattern. This is a template match. It is the matched filter of Week 2, and the unit found the template by itself.
+- Demo, step 3: choose a unit that is active for "no column". Look at the six patches below it: they are the patches of image B that fit its template best. The table gives the mean activation for each class; most units are not pure, they respond to two classes with different strength.
+- Look at several weight pictures side by side. Many have their strongest spots on the left side of the patch. The templates are not symmetric from left to right. Remember this for the mirror test.
+- Demo, step 4: the last tiles are dark: weights of zero. The weight decay switched these 10 units off.
+- Ask: "Is this an explanation of the model?" It is a view of the first layer. The second layer combines 64 activations into 32, and the third layer into 3 scores. Those weights are not pictures. For a network with one or two hidden layers and an image input, the first-layer weights are a useful and honest view. For a deep network you need other tools: saliency and Grad-CAM in Week 7.
+- Demo, step 5: switch to the network "trained with rotations, flips, shifts". The weight pictures change: the lattice patterns give way to rings and centred spots, patterns that look alike in every direction. And no unit is switched off: the harder task uses all 64. Keep this in mind for the next slides.
+- The one point to land: a hidden unit of the first layer is a learned template. Its activation is a learned descriptor.
+:::
+
+## A hidden unit is a learned descriptor {data-station="6"}
+
+![Top: the mean patch of each class in the training images A, C and D. Bottom: the weights of a linear model on the pixels, with an L2 penalty (one weight picture per class; red positive, blue negative).](img/fig_templates.png){width="78%" fig-alt="Mean image patches of substrate columns, film columns and noise maxima, and below them the weight pictures of a linear classifier, which show the lattice positions of each class"}
+
+::: {.claim}
+The weights encode what `d1`, `d4` and `psi4` measured: *where the neighbours are*. But for one orientation and one centring only.
+:::
+
+::: {.notes}
+- Purpose: connect the learned features with the hand-made descriptors of Week 5, and expose the difference.
+- Top row: the average of all training patches of a class. The substrate: a bright centre and eight bright neighbours on a square grid with 0.38 nm spacing. The film: the same grid, and weaker spots between the grid points: the second sublattice that Week 5 found with `d1`.
+- Look at the mean patch of "no column". It is not empty. It shows a weak pattern that is like the film pattern. So the layer on the right is not free of order near the film. Our labels came from the position in the image, not from a proof that there is no column. Some "no column" candidates are probably weak film columns. This is label noise, and it limits every model: most of the remaining errors of the pixel network are "no column" candidates that it calls "film" (67 of 307).
+- Bottom row: the weights of the simplest model on the pixels, the linear model with an L2 penalty: one weight picture for each class. Trained on A, C and D, it gets 94.7 % on image B.
+- Read the substrate weights. Red at the grid points of the substrate lattice; blue at the places between them, where only the film has columns. The model checks "is there intensity at the substrate positions and not at the film positions?" The film weights are the opposite: red between the grid points.
+- Now compare with Week 5. `d1` and `d4` measured the distance to the neighbours. `psi4` measured whether the four neighbours sit at 90° to each other. `d_spread` measured whether the distances are equal. The weight picture contains the same facts: the neighbours of a substrate column are at 0.38 nm, in four directions.
+- The difference is the form. The descriptors use distances and angles between neighbours. So they have the same value when the image is rotated or shifted. The weight picture stores the pattern at fixed pixel positions. It expects the neighbours exactly there: for this orientation of the crystal on the detector, and for a patch that is centred on the column.
+- All four training images were recorded with a similar scan orientation: the substrate is on the left, the lattice rows are nearly parallel to the image edges. The model had no way to learn that this is an accident of the recording. From its point of view, "the neighbours are to the right and below" is as much a fact as "the neighbours are at 0.38 nm".
+- This is a prediction that we can test. The next slide rotates the test image.
+- The one point to land: the network found the right physics, and tied it to the accidents of our four images.
+:::
+
+## Rotate, shift, mirror: the test of the invariances {data-station="6"}
+
+::: {.xp data-xp="robust"}
+:::
+
+::: {.notes}
+- Purpose: the central experiment of today. Test the pixel network on the transformations that the descriptors of Week 5 survived by design.
+- The setting: the network is trained on images A, C and D. It runs here in the browser, on the labelled candidates of image B. The sliders transform the test patches: a rotation about the centre, a shift to the side, a mirror. The nine patches on the left show what the network sees. The frame is green when the prediction is right.
+- Demo, step 1: no change. 96.0 %. All nine patches are right.
+- Demo, step 2: move the rotation slowly. At 5°: 96.2 %. At 10°: 93.4 %. At 20°: 9.3 %. Stop here. Look at the nine patches: the network calls all nine "no column", with a confidence of 80 to 95 %. A crystal that is rotated by 20° is the same crystal. Every microscopist recognises it at once. The network gets 9.3 %: that is the share of true "no column" candidates in image B. It is far below the answer "always substrate", which gives 54 %. And the network is not in doubt: it is confident and wrong.
+- Continue to 45°: 8.4 %. At 90° it recovers to 70.7 %: the lattice is close to four-fold, so a rotation by 90° gives a similar pattern. It does not recover completely. So something in the patches is not four-fold symmetric. Candidates are the fast scan direction and the direction to the interface; we did not test which one it is.
+- Demo, step 3: rotation back to 0°. Shift the patches by 1 pixel, that is 60 pm: 76.6 %. By 2 pixels, 120 pm: 9.8 %. For comparison: the column positions are known to about 6 pm, so the centring is good in our data. But the result depends on it completely.
+- Demo, step 4: mirror the patches left to right: 78.1 %. The substrate is still found. Only 57 % of the film columns are; the others are called "no column". So the network uses a difference between left and right. In all four images the substrate is on the left of the film. That is a shortcut: true in our images, and not a property of a film column.
+- Ask: "What would the random forest of Week 5 on the six descriptors give for the rotated image?" Exactly the same as before, 84 %: distances and angles between neighbours do not change.
+- Demo, step 5: switch to the network "trained with augmentation". It saw every training patch in random orientations, mirrored, and shifted by up to 1 pixel. Now the curve is flat: 94 to 97 % at every angle. At 0° it gets 93.6 %, a little less than the plain network: it can no longer use the orientation. Then shift by 2 pixels: 14.3 %. It is robust in the range that it has seen, and not beyond.
+- The one point to land: a plain network is invariant only to what its training data vary. It does not know which differences are physics and which are accidents of the recording.
+- If you are late: do steps 1, 2 and 5.
+:::
+
+## The network learned the orientation of our images {data-station="6"}
+
+![Accuracy on image B when the test patches are rotated (left) or shifted (right). Red: the plain pixel network. Green: the same network trained with random rotations, flips and shifts of up to ±1 pixel (60 pm).](img/fig_robust.png){width="100%" fig-alt="Accuracy against rotation angle: the plain network falls from 96 percent to below 10 percent at 20 degrees, the augmented network stays near 95 percent; against shift both fall, the augmented network only beyond 60 picometres"}
+
+::: {.claim}
+Rotated by 20°: 96 → 9 %. Shifted by 60 pm: 76.6 %. A random forest on the same pixels: 96 → 75 % at 10°. *The model is not the problem. The input is.*
+:::
+
+::: {.notes}
+- Purpose: the stored numbers of the last demo, and the proof that this is not a weakness of networks only.
+- Left, the rotation. Plain network: 96.0 % at 0°, 93.4 % at 10°, 9.3 % at 20°, 8.4 % at 45°, 70.7 % at 90°. The network tolerates about 10°. A plausible reason is the size of its templates: at the neighbour distance of 0.38 nm, a rotation by 10° moves a neighbour by 66 pm, about one patch pixel. At 20° the neighbour has left the spot where the template expects it.
+- Right, the shift. Plain network: 76.6 % at one pixel, 9.8 % at two pixels.
+- The green curves: the network that was trained with augmentation. Flat for the rotation: 93.6 % at 0°, 95.9 % at 20°, 96.2 % at 45°. For the shift it holds up to 60 pm, 84.7 %, and then falls to 14.3 % at 120 pm. The green band marks the range of the augmentation. Outside this range the network was never trained, and it fails like the plain one.
+- The random forest on the pixels, the best model of the ladder: 96.4 % on image B, 74.5 % after a rotation by 10°, 67.4 % after a shift by one pixel. It is brittle too, and even more so for the small rotation. So the brittleness does not come from gradient descent or from the network. It comes from the representation: raw pixels at fixed positions are not invariant.
+- Compare with Week 5. There we had 84 % and full invariance to shift, rotation, gain and offset, by design. Here we have 94 to 96 %, and invariance to gain and offset only, because we standardised each patch by hand. The network gave us 10 points and took the guarantee away.
+- Is the rotation test fair? Our four images have nearly the same orientation, so the ladder never asked the question. The next specimen, the next holder, the next scan rotation will ask it. The validation by image was honest about the images that we have. It cannot be honest about a variation that none of our images shows.
+- This is the lesson of Week 4 on a higher level: a validation measures the claim that the split defines. "Works on a new image of this specimen in this orientation" is the claim that we tested.
+- This effect has a name: shortcut learning [@geirhos2020shortcut]. A model uses any feature that predicts the label in the training data, and has no preference for the one that we find physically meaningful.
+- The one point to land: before you trust a learned model, test it on the transformations that must not matter.
+:::
+
+## Three ways to get an invariance {data-station="6"}
+
+| | How | What it gives | Price | Where |
+|---|---|---|---|---|
+| **1. Design the input** | descriptors from distances, angles, ratios | exact invariance, by construction | physics knowledge; information can be lost | Week 5 |
+| **2. Show it in the data** | augmentation: train on rotated, shifted, scaled copies | approximate invariance, in the range that was shown | more training; a harder task | Week 8 |
+| **3. Build it into the model** | an architecture that cannot tell the difference | exact invariance or equivariance | must be designed for each symmetry | Weeks 7 and 10 |
+
+| Architecture | What it assumes (its inductive bias) |
+|---|---|
+| MLP (today) | nothing: every input is a separate number; the order of the pixels has no meaning |
+| CNN (Week 7) | a pattern means the same at every position: translation |
+| graph network (Week 10) | the order of the neighbours does not matter: permutation |
+
+::: {.claim}
+An MLP would give the same result if we shuffled the 256 pixels in the same way for all patches. It does not know that it sees an image.
+:::
+
+::: {.notes}
+- Purpose: the summary of the two weeks, and the road map for the next four. This is the thread "architecture as inductive bias" of the course.
+- Way 1, design: Week 5. Use quantities that cannot change under the transformation. The invariance is exact and needs no data. The price: you must know the physics, and the summary can lose information. We lost 10 points.
+- Way 2, data: show the model the variation. Rotate, shift and mirror the training patches at random; the label stays. The network then learns features that do not depend on the orientation. The demo showed it: the first-layer templates turned into rings. The invariance is approximate, and it holds only in the range that was shown. The physics tells you which transformations are allowed: a rotation is always allowed for a single column; a mirror is not allowed for a chiral structure. Week 8.
+- Way 3, architecture: build a model that cannot see the difference. A convolutional network uses the same small template at every position of the image. So a pattern is found wherever it is. The shift that broke our MLP is harmless for a CNN, by construction and with fewer parameters. This is Week 7. For rotations there are group-equivariant networks. For sets of atoms there are graph networks, Week 10.
+- The second table is the arc of the course. An inductive bias is an assumption that the model makes before it sees data. The MLP makes almost none. That sounds like an advantage. It means that the MLP must learn everything from the data, including the fact that neighbouring pixels belong together.
+- The claim at the bottom is a thought experiment that makes this concrete. Take a fixed random permutation of the 256 pixel positions. Apply it to every patch, training and test. The patches now look like noise to us. The MLP reaches exactly the same accuracy, because it treats each pixel as a separate input. Exercise for the notebook, with a star.
+- A CNN would fail on the shuffled patches. That is the point: it assumes that neighbouring pixels are related, and it gains from the assumption when the assumption is true.
+- In practice you combine the three ways. Per-patch standardisation is way 1. Random rotations are way 2. A CNN is way 3.
+- The one point to land: an invariance must come from somewhere: from the input, from the data, or from the architecture. A model with no assumptions gets no invariance for free.
+:::
+
+## Checkpoint: features {data-station="6"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. A first-layer unit has red weights on a square grid of 0.38 nm. For which class is it active? [→ **Substrate columns:** a template for the LaAlO₃ lattice.]{.fragment}
+2. The pixel network gets 96 % on a new image and 9 % after a rotation by 20°. Is the 96 % wrong? [→ **No.** It is the answer to the question that the split asked. The rotation is another question.]{.fragment}
+3. You train with random rotations. The accuracy at 0° falls from 96 % to about 94 %. Why? [→ The network **can no longer use the orientation**; the task is harder.]{.fragment}
+4. Is a mirror image a valid augmentation for every specimen? [→ **No:** not for chiral structures, and not when the scan direction matters.]{.fragment}
+5. Which invariance does a CNN have that an MLP does not? [→ **Translation:** the same template at every position (Week 7).]{.fragment}
+6. Name the hand-made invariance that our “learned” pipeline still contains. [→ **Per-patch standardisation** (gain, offset), and the centring by the column finder.]{.fragment}
+
+::: {.notes}
+- Procedure: give two minutes, then reveal one by one.
+- Case 1: reading a weight picture. The same reading as for a matched filter.
+- Case 2: the most important case. Each validation answers one question. The leave-one-image-out number is correct for new images like the four that we have. Students tend to say "the model is bad" or "the validation is wrong". Neither: the claim was narrower than we thought.
+- Case 3: with augmentation the network must classify all orientations with the same weights. The plain network had an easier task and a shortcut. A small loss on the standard test for a large gain in robustness is a good trade.
+- Case 4: augmentation is a statement about the physics. A wrong augmentation teaches the network a wrong symmetry. Week 8 has examples: a flip of a diffraction pattern with a chiral feature, a rotation of an image with a scan distortion.
+- Case 5: the bridge to next week.
+- Case 6: the students often forget that the patch was cut at the fitted position and standardised. The column finder and the Gaussian fit of Week 5 are still in the pipeline. A full replacement must also find the columns: a segmentation network, Week 7.
+- Timing: 3 minutes. If you are late, do cases 2, 5 and 6.
+:::
+
+<!-- ===== Wrap-up ===== -->
+
+## The red line, complete
+
+::: {.xp data-xp="redline" data-mode="summary"}
+:::
+
+::: {.notes}
+- Purpose: one picture of the 90 minutes. Each station has its two results.
+- Walk along the line. Neuron: a weighted sum and a sigmoid; one hyperplane; the film class needs more. Network: linear layers collapse; hidden units are learned features. Backprop: the chain rule from the output to the input; all gradients for about one extra pass. Train: standardise, initialise with the right scale, find the learning rate, read the loss curves. Validate: early stopping and weight decay; the ladder on the same grouped folds. Features: the first layer learned templates; a plain network has no built-in invariance.
+- The arrow back: the rotation test sent us back to the input and to the architecture, not to more epochs.
+- The three numbers of the first slide, now with their meaning. 84 %: on the six descriptors the network equals the forest; the input was exhausted. 94 %: with 256 pixels as input, every model gains 10 points; the hand-made descriptors had lost information. 96 → 9 %: the pixel network tied the physics to the orientation of our four images.
+- Connection to the earlier weeks: the noise model gives the loss (Week 2); the optimiser is gradient descent (Week 4); the claim is defined by the split (Week 4); the invariances must come from somewhere (Week 5).
+- The one sentence for the way home: a neural network is a flexible function that is trained by gradient descent, and it learns exactly what the data and the architecture allow, not what we mean.
+:::
 
 ## Must-know for the exam
 
-:::: {.incremental}
-1. Dense layer $\mathbf{a} = \sigma(\mathbf{W}\mathbf{x} + \mathbf{b})$, parameter count $M(D+1)$; stacked linear layers collapse to one affine map.
-2. Output/loss pairs: identity + MSE, sigmoid + BCE, softmax + CE (gradient $\hat{\mathbf{p}} - \mathbf{y}$).
-3. Hand-compute forward and backward pass of a 2-layer ReLU network (worked example).
-4. Delta recursion and $\nabla_{\mathbf{W}^{(\ell)}} = \boldsymbol\delta^{(\ell)}\mathbf{a}^{(\ell-1)\top}$; backprop costs $O(W)$, finite differences $O(W^2)$.
-5. Gradient check: central differences, relative error, float64.
-6. Vanishing ($\sigma' \le 0.25$) / exploding gradients; ReLU, clipping.
-7. Zero init fails (symmetry); Xavier $2/(D_\text{in}+D_\text{out})$, He $2/D_\text{in}$ — and why.
-8. BatchNorm vs LayerNorm: what is averaged, train vs eval, small-batch caveat.
-9. Read loss curves; LR range test; initial loss ≈ ln K; overfit-one-batch.
-10. Baseline ladder: NN vs RF/GBM on the same GroupKFold split.
-::::
+::: {.mustknow}
+::: {.mk}
+[1]{.mk-n} [Neuron: $\hat y=\sigma(\mathbf w^\top\mathbf x+b)$, one hyperplane. Linear layers collapse to one: the non-linearity (ReLU) makes depth useful.]{.mk-t}
+:::
+::: {.mk}
+[2]{.mk-n} [Dense layer: $\mathbf a=\sigma(\mathbf W\mathbf x+\mathbf b)$ with $M(D+1)$ parameters. Hidden layers = learned features; the last layer is linear.]{.mk-t}
+:::
+::: {.mk}
+[3]{.mk-n} [Output and loss match the noise model: identity + MSE, sigmoid + BCE, softmax + CE. Then $\boldsymbol\delta^{(L)}=\hat{\mathbf p}-\mathbf y$.]{.mk-t}
+:::
+::: {.mk}
+[4]{.mk-n} [Backprop: $\boldsymbol\delta^{(\ell)}=\sigma'(\mathbf z^{(\ell)})\odot\mathbf W^{(\ell+1)\top}\boldsymbol\delta^{(\ell+1)}$, $\;\partial\mathcal L/\partial\mathbf W^{(\ell)}=\boldsymbol\delta^{(\ell)}\mathbf a^{(\ell-1)\top}$. A ReLU unit that is off passes no gradient.]{.mk-t}
+:::
+::: {.mk}
+[5]{.mk-n} [Backprop = reverse-mode automatic differentiation: all $P$ gradients for ≈ one extra pass; finite differences need $2P$ passes. Price: stored activations.]{.mk-t}
+:::
+::: {.mk}
+[6]{.mk-n} [Gradient check: central differences in float64, relative error $\lVert\mathbf g_a-\mathbf g_n\rVert/(\lVert\mathbf g_a\rVert+\lVert\mathbf g_n\rVert)<10^{-7}$.]{.mk-t}
+:::
+::: {.mk}
+[7]{.mk-n} [Random initial weights break the symmetry. Scale: $\operatorname{Var}(w)=1/D_\text{in}$ (tanh, Xavier), $2/D_\text{in}$ (ReLU, He). Standardise the inputs with training statistics.]{.mk-t}
+:::
+::: {.mk}
+[8]{.mk-n} [Vanishing / exploding gradients: one factor $\operatorname{diag}(\sigma')\mathbf W^\top$ per layer; sigmoid gives $\le0.25^{L}$. Cures: ReLU, initialisation, normalisation, residuals.]{.mk-t}
+:::
+::: {.mk}
+[9]{.mk-n} [Read loss curves: η too small, η too large, stuck at $\ln K$, overfitting. Overfit a small batch to test the code.]{.mk-t}
+:::
+::: {.mk}
+[10]{.mk-n} [Early stopping on a validation group; weight decay. Ladder on identical grouped folds: the network must beat linear and forest. An MLP has no built-in invariance.]{.mk-t}
+:::
+:::
 
-:::: {.notes}
-- These ten points mirror `_shared/mustknow_parts/week06.md`. Expect at least one hand-backprop and one "diagnose this loss curve" question.
-- Transition: "And next week: what changes when the input is an image?"
-::::
+::: {.notes}
+- These ten statements are the exam scope of this week. The long version is in the must-know list of the course.
+- Each statement has its slide: 1 in Acts 1 and 2, 2 and 3 in Act 2, 4 to 6 in Act 3, 7 to 9 in Act 4, 10 in Acts 5 and 6.
+- Typical exam tasks: count the parameters of a network (checkpoint of Act 2); do a forward and a backward pass by hand for a network with one ReLU unit (checkpoint of Act 3); name the cause of a loss curve (checkpoint of Act 4); find the leak in a validation scheme (checkpoint of Act 5); explain why a plain network fails on a rotated image (checkpoint of Act 6).
+:::
 
-## Next week (Week 7): CNNs & U-Nets for microscopy
+## Self-study this week
 
-- **Problem:** a flattened 1024×1024 image into a dense layer needs $\sim 10^9$ weights — with $N < 1000$ images the model memorises noise.
-- **Fix:** build in **locality** and **weight sharing** → **convolution**, a sparse, weight-tied matrix multiply.
-- **Week 7:** receptive fields, pooling; VGG → ResNet (skip connections + batch norm — today's tools); U-Net segmentation with Dice/IoU; saliency and Grad-CAM.
-- **Inductive-bias arc:** MLP (no structure) → CNN (grid, W7) → GNN / transformer (graphs and sets, W10).
+::: {.columns}
+::: {.column width="60%"}
+**Notebook (molab):** `notebooks/unit06_neural_networks.py`: "A neural network from scratch, on real HAADF-STEM data"
 
-:::: {.notes}
-- This is the forward-link slide. Its job is to leave students motivated for Week 7 by naming the precise problem that CNNs solve.
-- The one point to land: the CNN is not a different paradigm from the MLP — it is an MLP with two structural constraints added. Everything from today (forward pass, activation, backprop, loss minimisation) carries over unchanged.
-- Misconception to preempt: "convolution is a completely different operation from matrix multiply." It is a sparse, weight-shared matrix multiply.
-- EM anchor: the FAU group's phase-retrieval network for 4D-STEM uses a U-Net. The MLP trained today is its conceptual building block.
-- Pacing note: 2 minutes. Give them a compelling reason to come back next week and close.
-- Transition: "Try the notebook before Week 7. Everything from today — backprop, init, loss curves — will be hands-on."
-::::
+1. Parts 1–2: one neuron on two descriptors and its gradient; the forward pass of a network; show that linear layers collapse.
+2. Parts 3–4: backpropagation in NumPy and the gradient check; the training loop, the learning rate and the He initialisation.
+3. Parts 5–6: random folds against a new image; early stopping on a validation image; the first-layer weights; the rotation test and augmentation (⭐).
+
+[Twelve exercises with automatic checks; CPU only, NumPy and Matplotlib. Sign in to molab → **Fork** → your own copy.]{.muted}
+:::
+::: {.column width="40%"}
+[![](https://molab.marimo.io/molab-shield.svg){width="420" fig-alt="Open in molab"}](https://molab.marimo.io/github/ECLIPSE-Lab/public_presentations/blob/main/data_science_for_em/notebooks/unit06_neural_networks.py)
+
+**Reading:** Goodfellow, Bengio and Courville, *Deep Learning*, chapter 6 [@goodfellow2016deep]; Rumelhart, Hinton and Williams on backpropagation [@rumelhart1986learning]; Baydin et al. on automatic differentiation [@baydin2018automatic].
+:::
+:::
+
+::: {.notes}
+- The notebook uses the same four images, the same feature table and the same patches as the lecture. It loads the data from the course repository; no download by hand is necessary.
+- Everything is NumPy: the students write the neuron, the forward pass, the backward pass, the gradient check and the training loop themselves. Each is 5 to 15 lines. No deep-learning library is needed; that comes next week.
+- Each exercise has an automatic check and a solution cell. The exercises with the star are optional.
+- Time: about 3 hours.
+- The reading: chapter 6 of the Deep Learning book covers today's lecture in more depth. The paper of 1986 is three pages long and readable.
+:::
+
+## Next week: CNNs & U-Nets for microscopy
+
+::: {.claim}
+Today the network got a patch that was already centred and scaled, and one shift by 60 pm broke it. Next week the architecture knows that its input is an image.
+:::
+
+- Today: a **fully connected** network on 256 pixels. Every pixel has its own weight; no invariance.
+- Next week: a **convolution** uses the same small template at every position: translation built in, and far fewer parameters.
+- Then the network does not need a column finder: it labels **every pixel** of the image (U-Net, segmentation).
+- The tools stay: a loss from the noise model, backpropagation, the loss curves, validation by image.
+
+::: {.notes}
+- Bridge: the weak points of today were the shift and the rotation. The patch network needed a column finder and a Gaussian fit in front of it, and it still depended on the centring to 60 pm.
+- A convolutional layer is a dense layer with two constraints: each unit looks at a small neighbourhood only, and all units share the same weights. The first constraint says that nearby pixels belong together. The second says that a pattern means the same everywhere. These two assumptions are the inductive bias of a CNN.
+- With them, one set of templates is slid over the whole image. The network can then take the full image as input and return a label for every pixel. That is segmentation, and the U-Net is the standard architecture for it in microscopy.
+- The explainability thread continues: saliency maps, Grad-CAM and occlusion tests show where a CNN looks. And the shortcut that we met today will appear again.
+- Preparation: repeat the convolution and the matched filter of Week 2, and the backward pass of today.
+:::
 
 <!-- BEGIN prev-next -->
 
@@ -775,69 +1456,119 @@ opt.step()                   # theta <- theta - eta * grad  (or Adam)
 
 ## Backup slides {visibility="uncounted"}
 
-Material for questions and self-study — not part of the 90-minute lecture path.
+Material outside the 90-minute path, for questions and self-study.
 
-## The information bottleneck: from micrograph to scalar {visibility="uncounted"}
+## The classic: XOR {visibility="uncounted"}
 
-- A 1024×1024 BSE micrograph has $\sim 10^6$ pixels; an ASTM grain-size number discards $\sim 10^6{:}1$.
-- A hand-crafted descriptor answers exactly the question it was designed for, and nothing else [@sandfeld_materials_data_science].
-- **Learned representations** let the network decide which aspects of the field matter for the target — adaptive, not blind compression — given enough data and honest validation.
-
-:::: {.notes}
-- JPEG compresses all images the same way; a learned autoencoder compresses depending on the training set. Neither is universally better.
-- Irrelevant information (detector noise, beam drift) hurts if included — the question is compression quality, not ratio.
-- PCA (Week 3) is already a linear learned representation; autoencoders (Week 9) are the nonlinear, explicit version.
+:::: {.columns}
+::: {.column width="50%"}
+![One line cannot separate the two classes of XOR.](img/xor_limit.png){width="100%" fig-alt="Four points of the XOR problem; no straight line separates the two classes"}
+:::
+::: {.column width="50%"}
+![A network with one hidden layer solves it.](img/mlp_xor_boundary.png){width="100%" fig-alt="The decision regions of a small network that separates the XOR classes"}
+:::
 ::::
 
-## ADALINE and gradient descent on a neuron {visibility="uncounted"}
+::: {.notes}
+- XOR is the textbook example of a problem that one neuron cannot solve: the class is 1 when exactly one of two inputs is 1. The points of one class lie on a diagonal; no line separates them.
+- Minsky and Papert analysed this limit of the perceptron in 1969. The solution, hidden units, needed a training method for hidden units: backpropagation.
+- Our real-data version in Act 1 has the same structure: the film class lies between two other classes.
+- These two figures are synthetic.
+:::
 
-- **History:** MCP neuron (1943, fixed weights) → Perceptron (1957, error-correction rule, hard threshold) → **ADALINE (1960)**: continuous output, MSE, gradient descent:
-  $$\nabla_\mathbf{w}\hat{R} = \frac{2}{N}\mathbf{X}^T(\mathbf{X}\mathbf{w} - \mathbf{y})$$
-- This is exactly the Week 4 linear-regression GD update, at the level of a single neuron.
+## Dropout {visibility="uncounted"}
 
-:::: {.notes}
-- Gradient-based learning is not new with deep learning — ADALINE = linear regression with a GD optimiser. Fitting an EELS background polynomial by MSE gradient descent is ADALINE applied to spectroscopy.
+:::: {.columns}
+::: {.column width="52%"}
+**Training**
+
+- in each step, set each hidden activation to zero with probability $p$ (typical: 0.1 to 0.5)
+- scale the remaining ones by $1/(1-p)$, so that the expected value stays the same
+- a different random mask for every mini-batch
+
+**Prediction**
+
+- all units are on, no scaling: `model.eval()`
+:::
+::: {.column width="48%"}
+**Why it works**
+
+- no unit can rely on one particular other unit
+- like the average of many thinned networks that share weights: an ensemble (Week 5)
+- noise as a regulariser
+
+**When to use it**
+
+- large dense layers, small data sets
+- less common in convolutional layers; BatchNorm and augmentation do the work there
+:::
 ::::
 
-## MLPs learn hierarchical features {visibility="uncounted"}
+::: {.notes}
+- Dropout is from Srivastava and co-workers, 2014 [@srivastava2014dropout].
+- The relation to Week 5: a random forest averages trees that were trained on different random views of the data. Dropout trains many sub-networks at once; they share their weights. The prediction with all units on is an approximation of their average.
+- Dropout at prediction time, with several random masks, gives a spread of predictions. This is used as a cheap uncertainty estimate (MC dropout), Week 11.
+- The classic bug: the model is left in training mode for the prediction. The outputs are then random and too low in confidence.
+:::
 
-- **Layer 1:** simple combinations of raw features ("large grain AND high temperature").
-- **Layer 2:** combinations of those ("… AND low Cr fraction"). Output: linear map on the last hidden layer.
-- **Universal approximation:** one wide hidden layer can approximate any continuous function [@goodfellow2016deep]; in practice depth is more parameter-efficient than width.
+## Batch normalisation in one formula {visibility="uncounted"}
 
-:::: {.notes}
-- Depth buys representational efficiency: some functions need exponentially fewer neurons in a deep net than in a shallow one.
-- EELS example: layer 1 energy-window responses, layer 2 spectral ratios, layer 3 oxidation-state indicators.
-::::
+$$\hat z=\frac{z-\mu_\text{batch}}{\sqrt{\sigma^2_\text{batch}+\epsilon}},\qquad z_\text{out}=\gamma\,\hat z+\beta$$
 
-## Historical activations: step, sigmoid, tanh {visibility="uncounted"}
+| | Statistics from | Depends on the batch size | Typical use |
+|---|---|---|---|
+| BatchNorm [@ioffe2015batch] | the mini-batch, for each unit (training); running averages (prediction) | yes | CNNs with batches ≥ 16 |
+| LayerNorm [@ba2016layer] | all units of one sample | no | transformers (Week 10) |
+| GroupNorm [@wu2018group] | groups of channels of one sample | no | U-Nets on large images, small batches |
 
-- **Step** $\mathbb{1}[z \ge 0]$: derivative zero everywhere — no gradient learning (MCP neuron, original perceptron).
-- **Sigmoid** $(1+e^{-z})^{-1}$: $\sigma' = \sigma(1-\sigma) \le 0.25$, saturates for $|z|>3$; dominated 1986–2012; today only at binary outputs.
-- **Tanh:** zero-centred, $\tanh' \le 1$, still saturates. **ReLU** (AlexNet, 2012): gradient exactly 1 for $z>0$ — made 10–100-layer networks trainable.
+::: {.notes}
+- γ and β are learned for each unit. So the layer can undo the normalisation if that is better for the task.
+- The effect: the scale of the activations stays near 1 while the weights change. Deep networks then train with larger learning rates and are less sensitive to the initialisation.
+- In training, the statistics come from the current mini-batch. In prediction, from running averages that were collected during the training. `model.train()` and `model.eval()` switch between the two.
+- Microscopy images are large. A batch of 1 or 2 full images is common. The batch statistics are then noisy, and BatchNorm works badly. GroupNorm is the usual replacement.
+- With BatchNorm, the rows of a batch influence each other. If one batch holds candidates of one image only, the batch statistics carry information about that image.
+:::
 
-:::: {.notes}
-- At $z = 5$: $\sigma'(5) \approx 0.007$; over 8 layers $0.007^8 \approx 6\times10^{-17}$.
-- Dying ReLU (units stuck at 0) motivates Leaky ReLU / GELU — fine-tuning concerns, not beginner concerns.
-::::
+## Checklist before a long training run {visibility="uncounted"}
 
-## Training loss and early stopping {visibility="uncounted"}
+1. Look at the inputs and labels of one batch, after all preprocessing.
+2. Check the loss at the start: about $\ln K$ for $K$ classes.
+3. Overfit one small batch (16 rows): the loss must go to zero.
+4. Check the gradient of every custom layer and loss (gradient check).
+5. Find the learning rate with short runs over a few orders of magnitude.
+6. Fix the split by group (image, session, specimen) and save it.
+7. Train the baselines of the ladder on the same folds first.
+8. Plot training and validation loss, on a logarithmic axis, from the first epoch.
+9. Save the best weights by the validation loss; record every setting and the random seed.
+10. Test the result on the transformations that must not matter.
 
-![Training loss (blue) and validation R² (orange) versus epoch. Training loss decreases monotonically; validation R² peaks around epoch 70 and then levels off — the optimal stopping point.](img/training_loss_curve.png){width="68%"}
+::: {.notes}
+- This list is a template for the mini-project and for a thesis.
+- Points 1 to 5 find bugs in minutes, before they cost hours. Most "the network does not learn" problems are data problems: wrong labels, wrong scale, a shuffled array.
+- Points 6 and 7 are Weeks 4 and 5. Point 10 is Act 6 of today.
+- A training run that cannot be repeated is not a result. Record the code version, the data version, the settings and the seed (Week 1).
+:::
 
-:::: {.notes}
-- Monitor validation loss (or R²), not training loss; save the model at the best validation epoch. "Training until convergence" means until validation stops improving.
-::::
+## When not to use a neural network {visibility="uncounted"}
 
-## MLP for materials property prediction: a complete example {visibility="uncounted"}
+| Situation | Better first choice |
+|---|---|
+| a small table (hundreds to a few thousand rows), designed features | tree ensemble (Week 5) |
+| a known physical model with a few parameters | fit the model (Week 4) |
+| you need a guaranteed invariance | invariant descriptors, or an equivariant architecture |
+| you must explain single decisions | a linear model, a small tree, a forest with SHAP |
+| very few labelled images | classical image processing; transfer and self-supervision (Week 8) |
 
-- **Problem:** Vickers hardness from grain size, processing temperature, Cr and Mn fraction.
-- **Pipeline:** `StandardScaler` (train only) → 4 → 64 → 64 → 1, ReLU, identity output → Adam $\eta = 10^{-3}$, batch 32, early stopping (`n_iter_no_change = 30`).
-- **Baseline:** Ridge **and** RF/GBM on the same features and `GroupKFold` split; if the MLP does not win, the data are too small or the relation too simple.
+::: {.claim}
+Use a network when the input is large and structured (images, spectra, 4D-STEM) and when you have the data, or a physical simulation, to train it.
+:::
 
-:::: {.notes}
-- Stainless-steel example: 13 raw features, N = 400, GroupKFold over heats: MLP $R^2 = 0.82$ vs Ridge 0.76 — a modest but real gain that justifies the complexity.
-::::
+::: {.notes}
+- This table is the rule "a network must earn its place" in a practical form.
+- The result of today fits it: on 1 934 rows the forest was the best model, on both inputs.
+- The second row is often forgotten. If you know that the signal is a Gaussian peak on a power-law background, fit that model. A network that learns the peak shape from data needs many examples to do worse.
+- The last line of the claim points to Week 13: simulated training data from a physical forward model is one answer to the lack of labels in microscopy.
+:::
 
 ## References
 
