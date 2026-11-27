@@ -442,6 +442,7 @@ register("ptycho", (el, api) => {
     let step = +(api.data.step ?? 4), dose = +(api.data.dose ?? 0), solve = api.data.probe !== "known", st = null, running = false;
     const SZ = 340;
     const tv = view({ n: N0, size: SZ, label: "true phase (simulation) and probe positions", pxA, bar: 10 });
+    tv.draw(d.phase, -0.1, 0.7, "gray");                              // same grey scale as the reconstruction
     const rv = view({ n: N0, size: SZ, label: "&nbsp;", pxA, bar: 10 });
     const av = view({ n: 32, size: SZ, label: "&nbsp;", pxA: 0 });
     const mc = chart({ width: 500, height: 250, x: { domain: [0, 20], label: "iteration (all patterns once)" },
@@ -458,7 +459,7 @@ register("ptycho", (el, api) => {
       if (!st) return;
       const h2 = st.h, R = D / 2, cx0 = st.pos[0][0] - h2, cy0 = st.pos[0][1] - h2;
       // all positions as dots; a few full probe circles near the centre to show the overlap
-      for (const [x, y] of st.pos) tv.over.append(s("circle", { cx: x - h2 + 0.5, cy: y - h2 + 0.5, r: 0.9, fill: T.warn }));
+      for (const [x, y] of st.pos) tv.over.append(s("circle", { cx: x - h2 + 0.5, cy: y - h2 + 0.5, r: 0.45, fill: T.warn, "fill-opacity": 0.7 }));
       const mid = Math.floor(st.m / 2);
       for (const [i, j] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
         const p = st.pos[Math.min(st.m - 1, mid + j) * st.m + Math.min(st.m - 1, mid + i)];
@@ -492,6 +493,12 @@ register("ptycho", (el, api) => {
       st.phaseImage(img);
       rv.draw(img, -0.1, 0.7, "gray");
       rv.setLabel(`reconstructed phase (−0.1 … 0.7 rad), iteration ${st.it}${st.k ? ` + ${Math.round(100 * st.k / st.pos.length)} %` : ""}`);
+      // Before the first update the object is empty: say so, and say what to do.
+      rv.over.replaceChildren();
+      if (!st.it && !st.k) {
+        rv.over.append(s("text", { x: N0 / 2, y: N0 / 2 - 5, "text-anchor": "middle", fill: "#e2e8f0", "font-size": 9, "font-weight": 600 }, "empty object"),
+          s("text", { x: N0 / 2, y: N0 / 2 + 8, "text-anchor": "middle", fill: T.thread, "font-size": 9, "font-weight": 600 }, "press start"));
+      }
       drawScan();
       drawCharts();
       const r = st.it ? st.corr[st.it - 1] : NaN, mf = st.it ? st.misfit[st.it - 1] : NaN;
