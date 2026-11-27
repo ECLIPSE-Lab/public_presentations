@@ -79,6 +79,7 @@ Central link index for lecture decks and units.
 
 <!-- BEGIN units:computational_microscopy -->
 - **Unit 01: Inverse problems & electron tomography** — [Slides](https://pelzlab.science/public_presentations/computational_microscopy/01_inverse_problems_tomography/01_intro.html) · [Source](./computational_microscopy/01_inverse_problems_tomography/01_intro.qmd)
+- **Unit 02: 4D-STEM & ptychography** — [Slides](https://pelzlab.science/public_presentations/computational_microscopy/02_4dstem_ptychography/02_ptychography.html) · [Source](./computational_microscopy/02_4dstem_ptychography/02_ptychography.qmd)
 <!-- END units:computational_microscopy -->
 
 ## Conference Talks

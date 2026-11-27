@@ -1,0 +1,1198 @@
+---
+# How this deck works
+# - Audience: 5th-semester bachelor students of materials science. 90 minutes. Part I (inverse problems and electron
+#   tomography) is the only prerequisite.
+# - The explainers and the static figures use a simulated 4D-STEM experiment. The sample is a 1 nm thick slab of the
+#   NiPdPt nanoparticle of Part I: the atom positions are measured (Moniri, Yang et al., Nature 624, 564 (2023),
+#   https://github.com/AET-MEA-HEA/Supplementary-Data-Codes), the phase and the diffraction patterns are computed.
+#   xp/prep/make_data.py writes xp/data/sample.json; xp/prep/make_figs.py renders img/fig_*.png and prints the numbers
+#   that the notes quote. xp/sim.js is the same simulation in the browser.
+# - Act 6 shows measured results from two papers of the lecturer (Nat. Commun. 14, 7906 (2023); Phys. Rev. Research 3,
+#   023159 (2021)): img/ptychotomo_*, img/smatrix_*, media/*.mp4.
+# - Timing plan (90 min): opening 0-7, Act 1 Measure 7-21, Act 2 Model 21-33, Act 3 Reduce 33-45,
+#   Act 4 Invert 45-60, Act 5 Limits 60-73, Act 6 Apply 73-87, wrap-up 87-90.
+#   Guide: an explainer slide 2-4 min, a figure 1.5-2 min, a checkpoint 2-3 min.
+# - Every <div class="xp" data-xp="NAME"> is an interactive explainer (xp/*.js, no external libraries). xp/main.js mounts it
+#   when its slide shows. `data-station="k"` on a slide draws the red-line rail (xp/redline.js).
+# - If you are late, skip "What a diffraction pattern tells you", "The cost of a simulation" and "Reconstructed probes".
+title: |-
+  Computational Microscopy<br>
+  Part II: 4D-STEM & ptychography
+author:
+- name: Prof. Dr. Philipp Pelz
+  affiliation:
+  - FAU Erlangen-Nürnberg
+  - Institute of Micro- and Nanostructure Research
+bibliography: ref.bib
+csl: custom.csl
+resources:
+  - xp/*.js
+  - xp/*.css
+  - xp/dev.html
+  - xp/data/*.json
+  - media/*.mp4
+execute:
+  eval: false
+  echo: true
+format:
+  revealjs:
+    chalkboard: true
+    width: 1920
+    height: 1080
+    template-partials:
+    - title-slide.html
+    css:
+    - custom.css
+    - xp/xp.css
+    - deck.css
+    theme: custom.scss
+    slide-number: c/t
+    logo: eclipse_logo_small.png
+    background-transition: fade
+    incremental: false
+    menu:
+      side: left
+      loadIcons: true
+    footer: ©Philipp Pelz - FAU Erlangen-Nürnberg - Computational Microscopy
+    include-after-body:
+      text: |
+        <script type="module" src="xp/main.js"></script>
+---
+
+## Three numbers you will understand today
+
+::: {.claim}
+In Part I the detector lost the depth. Today it loses the phase of the electron wave. A richer measurement and the same loop get it back.
+:::
+
+::: {.kpi-row}
+::: {.kpi .fragment}
+[4]{.big}
+
+[dimensions of the data: a 2D diffraction pattern at every position of a 2D scan.]{.lbl}
+
+[→ Acts 1 + 2 · Measure, Model]{.act-tag}
+:::
+::: {.kpi .fragment}
+[99.7 %]{.big}
+
+[of the electrons miss the dark-field detector in today's thin sample. A classic image ignores them.]{.lbl}
+
+[→ Acts 3 + 4 · Reduce, Invert]{.act-tag}
+:::
+::: {.kpi .fragment}
+[8 nm]{.big}
+
+[about the thickness where the simple model of today stops to work at atomic resolution.]{.lbl}
+
+[→ Acts 5 + 6 · Limits, Apply]{.act-tag}
+:::
+:::
+
+::: {.notes}
+- Open with the link to Part I. There, one image was a projection, and the tilt series gave the depth back. Today one image is an intensity, and a scan of diffraction patterns gives the phase back.
+- Do not explain the numbers now. Say: "At the end of the lecture you can explain each of them."
+- 4: the data set has two scan coordinates and two detector coordinates. This is the reason for the name 4D-STEM.
+- 99.7 %: this number comes from the simulated experiment of today (a 1 nm slab, a detector from 22 to 39 mrad). In a real experiment with a thicker sample and a larger detector the dark-field detector collects a few percent up to some ten percent. The point stays: most electrons go into the bright-field disk.
+- 8 nm: the simple model treats the sample as one thin sheet. Above some nanometres the electron scatters more than once and the model is wrong. The number is a rule of thumb for atomic resolution. It depends on the material: heavy atoms in a column along the beam reach the limit earlier.
+:::
+
+## Last lecture: the loop
+
+::: {.columns}
+::: {.column width="52%"}
+**Part I in four lines**
+
+- Forward model: $\mathbf y=\mathbf A\mathbf x+\mathbf n$. The object $\mathbf x$ makes the data $\mathbf y$.
+- $\mathbf A$ was a projection: **linear**. Twice the object gives twice the data.
+- Inversion: simulate, compare, correct. $\mathbf x\leftarrow\mathbf x+\eta\,\mathbf A^{\!\top}(\mathbf y-\mathbf A\mathbf x)$
+- Prior knowledge selects a plausible object.
+:::
+::: {.column width="48%"}
+**Today**
+
+- The object is a thin sample that changes the **phase** of the electron wave.
+- The detector records the **intensity** of the wave.
+- Forward model: $\mathbf y=|\mathbf A\mathbf x|^2+\mathbf n$. This is **not linear**.
+
+[Twice the object does not give twice the data.]{.muted}
+:::
+:::
+
+::: {.takeaway}
+The loop of Part I stays: a forward model, a misfit, a correction, prior knowledge. Only the forward model changes.
+:::
+
+::: {.notes}
+- Purpose: connect to Part I and name the one new difficulty.
+- Ask the students for the three words of Part I: measurement, model, algorithm.
+- Linear means: the data of two objects together is the sum of the data of each. The projection of Part I has this property. An intensity does not: waves add first, and then the detector takes the square.
+- The square is the whole difference. It removes the sign and the phase. Many different objects then give the same data.
+- Promise: the structure of the solution is the same. The students do not need to learn a new method, only a new forward model.
+:::
+
+## Why a phase image: two limits of a classic STEM image
+
+1. **The dark-field detector uses few electrons.** Most electrons stay in the bright-field disk. A dark-field image does not use them. So the dose is higher than necessary.
+2. **Light atoms are nearly invisible.** The dark-field signal grows about with $Z^{1.7}$. Carbon, oxygen or lithium next to a heavy atom give almost no signal.
+
+[Both limits have one cause: a thin sample mainly changes the **phase** of the electron wave, and the detector does not record the phase.]{.fragment}
+
+::: {.takeaway}
+The phase is sensitive to light and heavy atoms, and every electron carries it. To get it, we must measure more than one number at each probe position.
+:::
+
+::: {.notes}
+- Purpose: motivate the lecture with two problems of materials science.
+- Limit 1 matters for all beam-sensitive materials: zeolites, metal-organic frameworks, battery materials, polymers, biological material. The dose is the limit of the resolution there.
+- Limit 2: in Part I the brightness of an atom gave its element, because the dark-field signal grows strongly with the atomic number. The other side of this advantage: a carbon atom next to a platinum atom is about 50 times weaker.
+- The phase shift of a thin sample is proportional to the projected electrostatic potential. This grows more slowly with the atomic number, so light atoms stay visible.
+- Third limit, for later: the resolution of a classic image is the size of the probe, and the lens sets the probe. Ptychography goes beyond this limit.
+:::
+
+## Today's red line: from diffraction patterns to a phase image
+
+::: {.xp data-xp="redline"}
+:::
+
+::: {.notes}
+- This is the map of the lecture: six steps, each with one question.
+- Learning outcomes, one for each step: (1) describe a 4D-STEM data set and what the aperture angle does to the pattern; (2) write the forward model of a thin sample and say why it is not linear; (3) explain a virtual detector and the centre-of-mass image; (4) explain ptychography as the loop of Part I with overlapping probes; (5) name the two limits, dose and thickness, and describe the multislice model; (6) describe ptychographic tomography and what it adds to Part I.
+- Steps 2 and 4 are the core. Step 3 is the fast and simple route that most laboratories use every day.
+:::
+
+## {.act}
+
+::: {.act-kicker}
+Act 1 · Measure
+:::
+::: {.act-question}
+What does the microscope record at one probe position?
+:::
+::: {.xp data-xp="redline" data-focus="1"}
+:::
+
+## From one number to one picture at every position {data-station="1"}
+
+::: {.columns}
+::: {.column width="50%"}
+**Classic STEM (Part I)**
+
+- A focused probe scans the sample.
+- A ring detector collects the scattered electrons.
+- Each probe position gives **one number**.
+- The scan gives one 2D image.
+:::
+::: {.column width="50%"}
+**4D-STEM**
+
+- The same probe, the same scan.
+- A fast camera replaces the ring detector.
+- Each probe position gives **one diffraction pattern**: a 2D image of where the electrons went.
+- The scan gives a 4D data set.
+:::
+:::
+
+::: {.takeaway}
+A ring detector adds up the electrons and forgets their directions. A camera keeps the directions. Nothing else changes in the microscope.
+:::
+
+::: {.notes}
+- Purpose: show that 4D-STEM is a small change of the hardware and a large change of the data.
+- Recall the microscope of Part I: source, lenses, the probe on the sample, the detector far below the sample. Far below means: the position on the detector is the angle at which the electron left the sample.
+- The pattern on the camera is called a diffraction pattern, or a convergent-beam electron diffraction pattern, because the probe is a cone of rays.
+- The technical step that made this possible is the fast direct electron detector. Around 2010 a camera recorded some ten patterns per second. Today cameras record from some thousand up to a hundred thousand patterns per second.
+- Review for further reading: Ophus, Microscopy and Microanalysis 2019 [@ophus2019four].
+:::
+
+## The pattern depends on where the probe is {data-station="1"}
+
+![](img/fig_4dstem.png){fig-align="center" width="1650"}
+
+::: {.takeaway}
+Over vacuum the pattern is the plain disk of the aperture. Over the crystal the disk gets structure. With a small aperture the crystal gives separate diffraction disks.
+:::
+
+::: {.notes}
+- Data: a simulation. The sample is a slab of 1 nm thickness at the edge of the NiPdPt particle of Part I. The atom positions are the measured ones. The left half of the field of view is vacuum.
+- The four coloured circles mark four probe positions. The frames on the right have the same colours.
+- Upper row, aperture 4 mrad. The probe is wide, about 3 Å. Over vacuum you see the small disk of the direct beam. Over the crystal there are more disks around it: Bragg reflections of the lattice. Their positions give the lattice spacing and the orientation.
+- Lower row, aperture 20 mrad. The probe is narrow, below 1 Å. The disk is large, and the diffraction disks overlap. In the overlap regions the waves interfere. The pattern inside the disk changes when the probe moves by a fraction of the atom distance.
+- The intensity scale is compressed (intensity to the power 0.3), so that weak features are visible. Outside of the disk there are very few electrons.
+:::
+
+## Scan the probe yourself {data-station="1"}
+
+::: {.xp data-xp="scan4d"}
+:::
+
+::: {.notes}
+- Explainer: drag the probe over the sample. The right panel shows the diffraction pattern at this position.
+- Step 1: put the probe in the vacuum. The pattern is a uniform disk. Its radius is the aperture angle.
+- Step 2: move the probe over the edge and into the crystal. The disk gets bright and dark regions. They change from atom to atom.
+- Step 3: reduce the aperture angle. The disk shrinks, the probe grows, and separate Bragg disks appear.
+- Step 4: reduce the number of electrons per pattern. With 100 electrons a single pattern looks like noise. Remember this for Act 4: a pattern does not need to look good, the information is in all patterns together.
+- Ask: "How many numbers does the microscope record in total?" This leads to the next slide.
+:::
+
+## Four dimensions: the amount of data {data-station="1"}
+
+::: {.columns}
+::: {.column width="55%"}
+- Scan: $256\times256$ probe positions.
+- Camera: $256\times256$ pixels.
+- Together: $256^4\approx4.3\times10^{9}$ numbers for one data set.
+
+**A real example:** $256\times256$ positions, camera with $1920\times1792$ pixels: 225 billion numbers, 420 GB, recorded in about 3 minutes.
+:::
+::: {.column width="45%"}
+| | numbers |
+|---|---|
+| one ADF image, $256^2$ | $6.6\times10^{4}$ |
+| tilt series of Part I, 44 images | $1.8\times10^{6}$ |
+| one 4D-STEM scan, $256^4$ | $4.3\times10^{9}$ |
+:::
+:::
+
+::: {.takeaway}
+A 4D-STEM experiment takes minutes. The analysis is the work. This is why 4D-STEM is a topic of computational microscopy.
+:::
+
+::: {.notes}
+- Purpose: give a feeling for the scale. The camera does not make the image, the computer does.
+- The example with 420 GB is from an experiment with an early fast direct detector with nearly 2000 by 2000 pixels.
+- Modern detectors often have fewer pixels and count single electrons. Most pixels of a pattern are then zero, and the data are stored as a list of electron events.
+- Open software for this kind of data exists. One example is py4DSTEM [@savitzky2021py4dstem].
+- Compare with Part I: the whole tilt series there had less than two million numbers.
+:::
+
+## What a diffraction pattern tells you {data-station="1"}
+
+| Sample at the probe position | Pattern | What you can map |
+|---|---|---|
+| crystal | Bragg disks | phase, orientation, lattice strain |
+| amorphous | diffuse rings | short-range and medium-range order |
+| thin, at atomic resolution | structure inside the bright-field disk | electric field, charge, **phase** |
+| any | total dark-field intensity | mass and thickness |
+
+::: {.takeaway}
+Each pattern is a fingerprint of the local structure. A 4D-STEM scan gives a map of a property that you choose after the experiment.
+:::
+
+::: {.notes}
+- Purpose: a short overview of what else 4D-STEM is used for. Today we follow only the third row.
+- Crystal: the positions of the Bragg disks give the lattice. A small shift of the disks from position to position gives the strain, with a precision near 0.1 %. The set of excited disks gives the orientation of each grain.
+- Amorphous: the rings give the distances between neighbour atoms. Their fluctuation from position to position gives the medium-range order.
+- Limits of these readings: thick samples scatter several times, grains overlap along the beam, and there is a background.
+- All of these analyses use the same data set. The experiment is one scan.
+:::
+
+## The aperture sets the probe {data-station="1"}
+
+::: {.xp data-xp="probe"}
+:::
+
+::: {.notes}
+- Explainer: the left panel is the aperture, seen on the detector. The right panels show the probe on the sample.
+- Step 1: increase the convergence semi-angle. The disk grows and the probe shrinks. The probe width is about $0.61\,\lambda/\alpha$. For 300 kV and 20 mrad this is 0.6 Å.
+- Step 2: change the defocus. The probe gets wider and gets rings. The disk on the detector does not change. A wide, defocused probe is useful for ptychography, see Act 4.
+- The relation between the two panels is a Fourier transform: the lens turns the aperture into the probe. A wide function in one plane is a narrow function in the other plane.
+- The lens errors of a real microscope limit the usable angle. An aberration corrector makes 20 to 30 mrad possible.
+:::
+
+## Two choices before the experiment {data-station="1"}
+
+::: {.columns}
+::: {.column width="50%"}
+**Aperture angle**
+
+| semi-angle | probe | use |
+|---|---|---|
+| 0.2 to 2 mrad | 1 to 10 nm | orientation, strain, order in glasses |
+| 2 to 5 mrad | 0.3 to 1 nm | strain at high resolution |
+| 20 to 30 mrad | below 0.1 nm | atomic resolution, phase imaging |
+:::
+::: {.column width="50%"}
+**Step between probe positions**
+
+- Larger than the probe: the scan has gaps. Fast, low dose.
+- Equal to the probe: the classic image.
+- **Smaller than the probe: the probes overlap.** The same atoms appear in several patterns.
+
+[The overlap is the key to Act 4.]{.muted}
+:::
+:::
+
+::: {.takeaway}
+In 4D-STEM you set the probe size and the scan step independently. The sample, its damage threshold and the question decide.
+:::
+
+::: {.notes}
+- Purpose: the two parameters that the experimenter chooses, and their trade-off.
+- The aperture angle trades resolution in real space against resolution in diffraction space. Sharp, separate disks are necessary for strain and orientation. A small probe is necessary for atomic resolution.
+- Typical steps: 5 to 500 nm for beam-sensitive samples, 1 to 500 nm for strain and orientation, 0.01 to 0.5 nm for phase imaging.
+- The dose is the number of electrons per pattern divided by the area of one scan step. A larger step reduces the dose.
+- Overlap means redundancy: the same part of the sample is measured several times, each time with a different part of the probe. Keep the word redundancy. It comes back.
+:::
+
+## Checkpoint: measure {data-station="1"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. The probe is in a hole of the sample. What does the camera show? [→ **A uniform disk**, the image of the aperture.]{.fragment}
+2. You make the aperture angle two times larger. What happens to the probe and to the disk? [→ Probe: **half the width**. Disk: **twice the radius**.]{.fragment}
+3. Scan $512\times512$, camera $128\times128$ pixels. How many numbers? [→ $512^2\times128^2\approx$ **4.3 billion**.]{.fragment}
+4. How do you get a classic dark-field image from a 4D-STEM data set? [→ **Add up** the pixels of each pattern outside of the disk. → Act 3]{.fragment}
+
+::: {.notes}
+- Procedure: show the four questions, give two minutes, then reveal the answers one by one.
+- Question 2 is the Fourier relation between aperture and probe.
+- Question 4 prepares Act 3: every classic detector is a sum over part of the pattern.
+:::
+
+## {.act}
+
+::: {.act-kicker}
+Act 2 · Model
+:::
+::: {.act-question}
+How does a thin sample make a diffraction pattern?
+:::
+::: {.xp data-xp="redline" data-focus="2"}
+:::
+
+## The electron is a wave with amplitude and phase {data-station="2"}
+
+::: {.columns}
+::: {.column width="55%"}
+- At each point the wave has an **amplitude** (how strong) and a **phase** (where in its cycle).
+- We write both as one complex number: $\psi=a\,e^{i\varphi}$.
+- A thin sample does not stop electrons. It **delays** the wave. Near an atom the delay is larger.
+
+$$O(\mathbf r)=e^{\,i\,\varphi(\mathbf r)},\qquad \varphi(\mathbf r)=\sigma\,V_{\text{proj}}(\mathbf r)$$
+:::
+::: {.column width="45%"}
+::: {.side}
+**The symbols**
+
+- $O(\mathbf r)$: transmission function of the sample
+- $\varphi(\mathbf r)$: phase shift at position $\mathbf r$
+- $V_{\text{proj}}$: electrostatic potential of the atoms, added up along the beam
+- $\sigma$: a constant set by the electron energy
+:::
+:::
+:::
+
+::: {.takeaway}
+The object of today is the phase image $\varphi(\mathbf r)$. It is a map of the projected potential: a picture of all atoms, light and heavy.
+:::
+
+::: {.notes}
+- Purpose: define the unknown. In Part I the unknown was a density. Today it is a phase.
+- Use the picture of water waves or light: a glass plate does not absorb light, but it delays the wave. A thin sample is such a glass plate for electrons, with a thickness that changes from atom to atom.
+- The potential is positive near each nucleus. The electron is faster there, its wavelength is shorter, and the wave gets ahead. The amount is the phase shift.
+- $V_{\text{proj}}$ is a projection, as in Part I: the sum of the potential along the beam.
+- In the simulation of today one platinum atom shifts the phase by 0.45 rad. This is a rough model value for 300 kV at this resolution, not a measured one.
+- The model has no absorption: the amplitude of $O$ is one everywhere. For a thin sample this is a good approximation.
+:::
+
+## The forward model in three steps {data-station="2"}
+
+::: {.columns}
+::: {.column width="56%"}
+1. **Illuminate.** The probe $P$ sits at the scan position $\mathbf r_p$. Behind the sample the wave is the product
+   $\psi(\mathbf r)=P(\mathbf r-\mathbf r_p)\cdot O(\mathbf r)$.
+2. **Propagate.** On the way to the far detector the wave becomes its Fourier transform: $\Psi(\mathbf k)=\mathcal F[\psi]$.
+3. **Detect.** The camera counts electrons. It records the intensity only:
+
+$$I_p(\mathbf k)=\Big|\,\mathcal F\big[\,P(\mathbf r-\mathbf r_p)\cdot O(\mathbf r)\,\big]\Big|^2$$
+:::
+::: {.column width="44%"}
+::: {.side}
+**Compare with Part I**
+
+| | Part I | Part II |
+|---|---|---|
+| object $\mathbf x$ | density | $O=e^{i\varphi}$ |
+| operator | projection | probe × object, then $\mathcal F$ |
+| detector | sum | $|\cdot|^2$ |
+| model | linear | **not linear** |
+:::
+:::
+:::
+
+::: {.takeaway}
+Multiply, Fourier transform, square. Steps 1 and 2 are linear. Step 3 loses the phase of the wave at the detector.
+:::
+
+::: {.notes}
+- Purpose: the one formula of the lecture. Write it on the board and keep it there.
+- Step 1: the probe is the light, the sample is a filter. Only the part of the sample under the probe contributes to this pattern.
+- Step 2: far from the sample, each direction collects one plane-wave component of the exit wave. This is what a Fourier transform calculates. The students know the same fact from diffraction of X-rays by a crystal.
+- Step 3: the wave at the detector has an amplitude and a phase at each pixel. The detector gives the squared amplitude. Half of the information is lost.
+- Each probe position gives one such equation for a whole image. A scan with 1 000 positions gives 1 000 patterns.
+- The explainers of today calculate exactly this formula in the browser.
+:::
+
+## The detector loses the phase {data-station="2"}
+
+::: {.xp data-xp="phaseproblem"}
+:::
+
+::: {.notes}
+- Explainer: two objects, A and B. For each, the computer calculates the Fourier transform. It has an amplitude and a phase at each pixel.
+- Step 1: take the amplitude of A and the phase of A. The inverse transform gives A. No surprise.
+- Step 2: keep the amplitude of A, take the phase of B. The result looks like B. The phase carries the positions of all features.
+- Step 3: keep the amplitude of A and set the phase to zero. This is what a detector records. The result does not look like the object.
+- Conclusion: one diffraction pattern does not give the image. This is called the phase problem. Crystallography with X-rays has the same problem.
+- Question to the room: "Where can the missing information come from?" Collect answers. The answer of ptychography: from many patterns of overlapping regions.
+:::
+
+## Why "not linear" is a real difficulty {data-station="2"}
+
+::: {.columns}
+::: {.column width="50%"}
+**Linear (Part I)**
+
+- One formula inverts the model: filtered back-projection.
+- The misfit has one valley. The loop finds it.
+- Missing data give a known artefact: the missing wedge.
+:::
+::: {.column width="50%"}
+**Not linear (today)**
+
+- No formula inverts $|\mathcal F[P\cdot O]|^2$.
+- Different objects give **the same** pattern.
+- The misfit can have several valleys. The loop needs help.
+:::
+:::
+
+::: {.fragment}
+**The help is redundancy.** Measure the same part of the object several times, each time in a different way. Then only one object fits all measurements.
+:::
+
+::: {.takeaway}
+Tomography got its redundancy from many tilt angles. Ptychography gets it from many overlapping probe positions.
+:::
+
+::: {.notes}
+- Purpose: say plainly what the square costs, and announce the solution.
+- Examples of objects with the same single pattern: the object shifted sideways, the object rotated by 180° with the opposite phase, the object with a constant added to its phase.
+- Redundancy is a general principle of computational imaging. A known example from image processing: a photograph contains many similar small patches. A denoising method such as BM3D groups similar patches and averages them. For a long time this was the best denoising method [@dabov2007image].
+- A STEM scan with overlapping probes is the same idea in an experiment: the image is stitched from many overlapping patches, and each patch was measured through its diffraction pattern.
+- Keep the comparison with tomography. There, one projection did not give the object, many projections did.
+:::
+
+## Checkpoint: model {data-station="2"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. Which quantity of the sample does the phase image show? [→ The **projected electrostatic potential** of the atoms.]{.fragment}
+2. Name the three steps of the forward model. [→ **Multiply** by the probe, **Fourier transform**, **square**.]{.fragment}
+3. Which step makes the model non-linear? [→ The **square** at the detector.]{.fragment}
+4. You add a constant to the phase of the whole sample. Does any pattern change? [→ **No.** Only phase *differences* can be measured.]{.fragment}
+
+::: {.notes}
+- Procedure: show the four questions, give two minutes, then reveal the answers one by one.
+- Question 4 shows an ambiguity that no experiment removes. It is harmless: the phase of the vacuum is set to zero.
+- Bridge to Act 3: before we solve the full inverse problem, we look at what simple sums of the data already give.
+:::
+
+## {.act}
+
+::: {.act-kicker}
+Act 3 · Reduce
+:::
+::: {.act-question}
+What do simple sums over each pattern already show?
+:::
+::: {.xp data-xp="redline" data-focus="3"}
+:::
+
+## Virtual detectors: choose the detector after the experiment {data-station="3"}
+
+![](img/fig_virtual.png){fig-align="center" width="1750"}
+
+::: {.takeaway}
+A virtual detector adds up a region of each pattern. Bright field, annular bright field and annular dark field all come from one data set.
+:::
+
+::: {.notes}
+- Data: a simulated 4D-STEM scan, 64 by 64 positions with a step of 0.25 Å, aperture 20 mrad, no noise. The scale bar is 5 Å.
+- Bright field, 0 to 20 mrad: the whole disk. Atoms are slightly dark. The contrast is very weak, because nearly all electrons arrive in the disk anyway. Fraction of the electrons: 99 %.
+- Annular bright field, 10 to 20 mrad: the outer part of the disk. Atoms are dark. Fraction: 73 %.
+- Annular dark field, 22 to 39 mrad: outside of the disk. Atoms are bright. This is the image of Part I. Fraction: 0.3 % in this thin sample.
+- The fourth image, the integrated centre of mass, follows on the next slides. It is the most similar to the true phase: correlation 0.98, against 0.86 for the dark field.
+- The correlation with the true phase is negative for the two bright-field images, because the atoms are dark.
+:::
+
+## Draw your own detector {data-station="3"}
+
+::: {.xp data-xp="virtual"}
+:::
+
+::: {.notes}
+- Explainer: the left panel is the mean diffraction pattern with a ring. The ring is the virtual detector. The middle panel is the image that this detector gives.
+- Step 1: use the preset for the annular dark field. Read the fraction of electrons on the detector. It is below one percent here.
+- Step 2: move the ring into the disk. The contrast inverts and gets weak, but the detector now uses most of the electrons.
+- Step 3: reduce the dose. The dark-field image gets noisy first, because it has the fewest electrons.
+- Message: all classic STEM images are sums over the pattern. A sum throws away the structure inside of the pattern. Can we use this structure?
+:::
+
+## The pattern shifts: centre of mass {data-station="3"}
+
+::: {.columns}
+::: {.column width="55%"}
+- A slope of the phase works like a small **prism**: it deflects the beam.
+- The whole pattern moves a little in the direction of the slope.
+- Measure the **centre of mass** of each pattern:
+
+$$\mathbf k_{\text{com}}(\mathbf r_p)=\frac{\sum_{\mathbf k}\mathbf k\,I_p(\mathbf k)}{\sum_{\mathbf k}I_p(\mathbf k)}\;\propto\;\nabla\varphi(\mathbf r_p)$$
+
+- Two images: the slope in $x$ and the slope in $y$. Integrate them to get the phase.
+:::
+::: {.column width="45%"}
+::: {.side}
+**Names**
+
+- differential phase contrast (DPC): the two slope images
+- integrated centre of mass, iDPC: the integrated image [@lazic2016phase]
+
+**Physical meaning:** the deflection is the force of the electric field of the sample on the electron.
+:::
+:::
+:::
+
+::: {.takeaway}
+The centre of mass is a direct and linear measurement of the phase gradient. It uses all electrons. Its resolution is the size of the probe.
+:::
+
+::: {.notes}
+- Purpose: the simplest way to a phase image. No loop is necessary.
+- Analogy from optics: a glass wedge deflects a light beam, a flat glass plate does not. Only a slope of the delay changes the direction.
+- The proportionality is exact for the forward model of today, with one condition: the detector must collect the whole pattern. The measured slope is the true slope, blurred with the intensity of the probe.
+- Integration: two slope images, one unknown image. The integration is a small linear inverse problem. It is solved in Fourier space in one step.
+- In practice, a detector with four segments already gives a good estimate of the centre of mass. Commercial microscopes offer this as iDPC.
+- Weak point: the blur with the probe. The image cannot be sharper than the probe, and lens errors go directly into the image.
+:::
+
+## Centre of mass: from deflection to phase {data-station="3"}
+
+::: {.xp data-xp="com"}
+:::
+
+::: {.notes}
+- Explainer: the first two panels are the shift of the pattern in x and in y for each probe position. Red and blue are the two directions.
+- Each atom appears as a pair of a red and a blue lobe: the beam is deflected towards the atom from both sides.
+- The third panel is the integral of the two shift images. Compare it with the true phase.
+- Reduce the dose. The integrated image stays readable for longer than the dark-field image of the last explainer, because it uses all electrons.
+- Low frequencies get noisy first: slow, cloud-like changes of the brightness. This is typical for an integration of noisy slopes.
+:::
+
+## What the simple sums leave behind {data-station="3"}
+
+- A virtual detector reduces each pattern to **one** number. The centre of mass reduces it to **two**.
+- The pattern has thousands of pixels. The structure in the overlap of the diffraction disks is not used.
+- The resolution stays at the size of the probe. Lens errors stay in the image.
+
+::: {.takeaway}
+Direct images are fast and robust, and you should always calculate them first. To use all information, we must invert the full forward model.
+:::
+
+::: {.notes}
+- Purpose: a short bridge. Give credit to the simple methods and state their limit.
+- In daily work the virtual images and the centre-of-mass image are the first check of a data set. They need seconds. They show drift, contamination and whether the sample is in focus.
+- The limit is not the data, it is the analysis. The patterns contain more.
+- Next act: the loop of Part I with the forward model of Act 2.
+:::
+
+## Checkpoint: reduce {data-station="3"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. Why is the bright-field image of a thin sample nearly flat? [→ Nearly all electrons arrive in the disk **at every position**. The sum does not change.]{.fragment}
+2. In which direction does the pattern move next to an atom? [→ **Towards the atom**: the positive nucleus attracts the electron.]{.fragment}
+3. The sample is a flat sheet of uniform thickness. What does the centre-of-mass image show? [→ **Nothing.** No slope of the phase, no deflection.]{.fragment}
+4. Which image needs the fewest electrons for a given quality: dark field or centre of mass? [→ **Centre of mass**: it uses all electrons.]{.fragment}
+
+::: {.notes}
+- Procedure: show the four questions, give two minutes, then reveal the answers one by one.
+- Question 3 shows a property of every phase-contrast method that measures slopes: slow changes are hard to see.
+:::
+
+## {.act}
+
+::: {.act-kicker}
+Act 4 · Invert
+:::
+::: {.act-question}
+How do we get the phase back from intensities?
+:::
+::: {.xp data-xp="redline" data-focus="4"}
+:::
+
+## Ptychography: the loop with overlapping probes {data-station="4"}
+
+::: {.columns}
+::: {.column width="56%"}
+Start with an empty object, $O=1$. Then, for each pattern $p$:
+
+1. **Simulate.** $\psi=P_p\cdot O$, $\;\Psi=\mathcal F[\psi]$.
+2. **Compare.** Keep the phase of $\Psi$. Replace its amplitude by the measured one, $\sqrt{I_p}$.
+3. **Go back.** $\psi'=\mathcal F^{-1}[\Psi']$.
+4. **Correct** the object where the probe is bright:
+
+$$O\leftarrow O+\beta\,\frac{P_p^{*}}{\max|P_p|^2}\,(\psi'-\psi)$$
+
+Repeat for all patterns, many times.
+:::
+::: {.column width="44%"}
+::: {.side}
+**Same loop as Part I**
+
+| Part I | Part II |
+|---|---|
+| $\mathbf A\mathbf x$ | $\mathcal F[P_p\cdot O]$ |
+| $\mathbf y-\mathbf A\mathbf x$ | $\psi'-\psi$ |
+| $\mathbf A^{\!\top}$ | $P_p^{*}$ |
+| $\eta$ | $\beta$ |
+
+**Why it works:** each pixel of the object is under several probes. Its value must fit all of their patterns.
+:::
+:::
+:::
+
+::: {.takeaway}
+Ptychography = simulate, compare, correct, with the forward model of Act 2. The overlap of the probes makes the solution unique.
+:::
+
+::: {.notes}
+- Purpose: show that ptychography is not a new idea for the students. It is the loop of Part I.
+- The word comes from the Greek "ptyche", a fold: the diffraction disks fold over each other.
+- Step 2 is the place where the data enter. The model wave has the wrong amplitude, the detector tells the right amplitude, and the phase is kept as the current best guess.
+- Step 4: the difference between the corrected and the old exit wave is sent back to the object. The factor with the conjugate probe does two things: it removes the phase of the probe, and it gives more weight to places with a bright probe.
+- This version is called PIE, the ptychographical iterative engine [@rodenburg2004phase]. The extended version, ePIE, corrects the probe with the same formula and so removes lens errors [@maiden2009improved].
+- Modern programs minimise the misfit with a gradient method and automatic differentiation. The structure is the same.
+:::
+
+## Run ptychography yourself {data-station="4"}
+
+::: {.xp data-xp="ptycho"}
+:::
+
+::: {.notes}
+- Explainer: simulated patterns of the sample, a defocused probe, and the loop of the last slide in the browser.
+- Step 1: press start with the default step. The phase image appears within some seconds. Watch the misfit curve go down.
+- The probe is defocused by 20 nm, so it is a disk of 8 Å diameter on the sample. The step is 1 Å by default: 88 % overlap.
+- Step 2: reset and increase the scan step until the overlap is 50 % or less. The loop does not find the image: the correlation with the true phase stays near 0.5. Compare with Part I: the loop still runs, but the data do not fix the object.
+- Step 3: return to a good overlap and reduce the electrons per pattern. The image gets noisy. Compare with the dark-field image from the same data in the next panel.
+- The probe is an unknown in this explainer, as in a real experiment. The loop solves for it together with the object. This needs more overlap. Switch the probe to "known": then also a small overlap gives an image.
+- A rule of thumb from practice: an overlap of 60 to 85 %.
+:::
+
+## What we gain: resolution beyond the lens {data-station="4"}
+
+::: {.columns}
+::: {.column width="55%"}
+- A classic image is as sharp as the probe: $d\approx0.61\,\lambda/\alpha$.
+- Ptychography uses electrons at **all** angles of the camera, also outside of the aperture disk.
+- The resolution is set by the largest angle with a usable signal, not by the lens.
+
+**Measured:** MoS₂ at 80 kV, aperture 21.4 mrad. The lens allows 0.98 Å. Ptychography reached **0.39 Å** [@jiang2018electron].
+:::
+::: {.column width="45%"}
+::: {.side}
+**More gains from the same data**
+
+- The probe is solved too: lens errors are removed after the experiment [@maiden2009improved].
+- The phase image shows light and heavy atoms together.
+- All electrons contribute: a lower dose for the same quality [@chen2020mixed].
+:::
+:::
+:::
+
+::: {.takeaway}
+In ptychography the camera and the algorithm replace the perfect lens. The resolution limit moves from the optics to the sample and the dose.
+:::
+
+::: {.notes}
+- Purpose: answer the question "Why all this effort?".
+- The limit of the lens: an electron that leaves the sample at a large angle carries fine detail. In a classic image this electron is only counted. In ptychography its position on the camera is used.
+- The record of Jiang and co-workers in 2018 was the highest resolution of any microscope at that time. The sample was a single layer of MoS₂, and a low voltage was necessary to avoid damage.
+- The statement about the dose needs care. It holds for thin samples, and the gain depends on the sample and on the algorithm.
+- Later work with a multislice model reached a resolution that is limited by the thermal vibration of the atoms [@chen2021electron]. See Act 5.
+:::
+
+## The same electrons, three images {data-station="4"}
+
+![](img/fig_dose.png){fig-align="center" height="800"}
+
+::: {.notes}
+- Data: simulations with Poisson noise. Each column has the same number of electrons for all three methods. The number r is the correlation with the true phase.
+- Row 1, annular dark field: it uses 0.3 % of the electrons. At a low dose the image disappears in the noise first.
+- Row 2, integrated centre of mass: all electrons, resolution of the probe.
+- Row 3, ptychography with a defocused probe and the simple update of the last slides.
+- Without noise, ptychography gives the true phase, with a correlation of 1.00. The two direct images do not reach it, also with infinite dose: 0.86 and 0.98.
+- With 2000 electrons per pattern, centre of mass and ptychography are equal: 0.95 and 0.94. With 200 electrons: dark field 0.45, centre of mass 0.69, ptychography 0.83. With 50 electrons: 0.20, 0.37, 0.58.
+- For the noisy data the loop uses a small step $\beta=0.1$. With a large step the loop fits the noise of each pattern, and the advantage is lost. This is the same role as the step $\eta$ in Part I. Real programs also use the correct noise model and prior knowledge.
+- This is one simulated thin sample. Do not read the numbers as a general law.
+- The dose values are per area of one scan step, 0.25 Å².
+:::
+
+## Checkpoint: invert {data-station="4"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. In the loop, where do the measured data enter? [→ In step 2: the **amplitude** of the model wave is replaced by $\sqrt{I_p}$.]{.fragment}
+2. You scan with a step that is larger than the probe. Does ptychography work? [→ **No.** Without overlap each pattern is a separate phase problem.]{.fragment}
+3. Why can ptychography be sharper than the probe? [→ It uses the **angle** of each electron, also far outside of the aperture disk.]{.fragment}
+4. The misfit is small. Is the image correct? [→ **Not for sure.** Check with the overlap, a second data set, or a known structure.]{.fragment}
+
+::: {.notes}
+- Procedure: show the four questions, give two minutes, then reveal the answers one by one.
+- Question 4 repeats must-know 7 of Part I. It is still true.
+:::
+
+## {.act}
+
+::: {.act-kicker}
+Act 5 · Limits
+:::
+::: {.act-question}
+When is the thin-sample model wrong?
+:::
+::: {.xp data-xp="redline" data-focus="5"}
+:::
+
+## A thick sample scatters more than once {data-station="5"}
+
+::: {.columns}
+::: {.column width="55%"}
+The model of Act 2 treats the sample as **one** thin sheet. In a thicker sample:
+
+- an electron scatters at one atom, the wave spreads, and it scatters again at an atom below;
+- a column of atoms catches and focuses the beam ("channelling").
+
+**The multislice model** [@cowley1957scattering]: cut the sample into thin slices. For each slice: multiply, then propagate to the next slice.
+
+$$\psi_{j+1}=\mathcal P_{\Delta z}\big[\,O_j\cdot\psi_j\,\big]$$
+:::
+::: {.column width="45%"}
+::: {.side}
+**The symbols**
+
+- $O_j$: transmission function of slice $j$
+- $\mathcal P_{\Delta z}$: free propagation over the slice thickness $\Delta z$
+- after the last slice: $I=|\mathcal F[\psi_{\text{exit}}]|^2$, as before
+
+Each slice depends on the scattering in all slices above it.
+:::
+:::
+:::
+
+::: {.takeaway}
+Multislice is the forward model of Act 2, applied slice by slice. It is the standard simulation method of electron microscopy.
+:::
+
+::: {.notes}
+- Purpose: the main limit of everything in Acts 2 to 4, and the model that removes it.
+- Electrons scatter about ten thousand times more strongly than X-rays. This is why a single atom is visible, and it is why some nanometres of material already scatter several times.
+- The slice thickness is typically 1 to 2 Å for a simulation, and 1 to 2 nm in a reconstruction.
+- The propagation between slices is the same physics as the defocus of the probe in Act 1.
+- The model is exact for elastic scattering when the slices are thin enough. The standard textbook is Kirkland [@kirkland2020advanced].
+- The object is now a stack of slices, a 3D object. The forward model is still: multiply, Fourier transform, repeat, square.
+:::
+
+## Follow the beam through the sample {data-station="5"}
+
+::: {.xp data-xp="multislice"}
+:::
+
+::: {.notes}
+- Explainer: a cross-section. The beam enters at the top, the depth increases downwards. The image shows the intensity of the wave inside of the sample.
+- Step 1: switch the sample off. The probe focuses and then spreads as a cone. This is free propagation.
+- Step 2: switch the sample on and put the probe on a column of atoms. The intensity stays on the column and oscillates with depth: channelling.
+- Step 3: put the probe between two columns. The beam moves to the neighbour columns.
+- Step 4: increase the thickness and compare the two diffraction patterns on the right: multislice and the thin model. For a thin sample they agree. The lower chart shows how many electrons the thin model puts at a wrong angle.
+- The test of this explainer is strict: on a column of heavy atoms, 10 % of the electrons are at a wrong angle above 1.4 nm, and 82 % at 10 nm. A reconstruction with the thin model still gives a usable image for some nanometres more. The rule of thumb of about 8 nm for atomic resolution depends on the material and the direction of the crystal.
+- Message: the thin model is not a small error for a thick sample. The pattern is different. A reconstruction with the wrong model gives a wrong image, with a small misfit or not.
+:::
+
+## The cost of a simulation {data-station="5"}
+
+::: {.columns}
+::: {.column width="52%"}
+**A STEM simulation is expensive**
+
+- One multislice run, one probe position: about 2 s.
+- A scan of $320\times320$ positions: **58 hours** [@ophus2017fast].
+
+**The idea that saves the time**
+
+- A probe is a sum of plane waves.
+- Send each plane wave through the sample **once**.
+- Any probe at any position is a sum of the results.
+:::
+::: {.column width="48%"}
+::: {.side}
+**The scattering matrix $\mathcal S$**
+
+- one exit wave for each plane wave in the aperture
+- it describes the sample completely, with multiple scattering
+
+$$\psi_{\text{exit},p}=\sum_{\mathbf h}P(\mathbf h)\,e^{-2\pi i\,\mathbf h\cdot\mathbf r_p}\;\mathcal S_{\mathbf h}(\mathbf r)$$
+:::
+:::
+:::
+
+::: {.takeaway}
+The sample acts linearly on the incoming *wave*. The scattering matrix stores this action. Only the detector is non-linear.
+:::
+
+::: {.notes}
+- Purpose: introduce the scattering matrix as a practical idea. It returns in Act 6 as the unknown of an inverse problem.
+- The numbers are from the paper that introduced the PRISM algorithm.
+- Superposition: the wave equation of the electron is linear in the wave. If we know what the sample does to each plane wave, we know what it does to any sum of plane waves.
+- The probe at another position is the same set of plane waves with other phase factors. So the expensive part is done once and the scan is cheap.
+- Important distinction for the students: linear in the wave, not linear in the object. A thick object changes the wave in a complicated way, but two waves still add.
+:::
+
+## Ptychography for thick samples {data-station="5"}
+
+::: {.columns}
+::: {.column width="50%"}
+**Multislice ptychography**
+
+- The unknown is a stack of slices, not one sheet.
+- The forward model is the multislice model.
+- The loop is the same, for each slice.
+
+**Result:** in a crystal of 20 to 30 nm thickness, the resolution was limited by the thermal vibration of the atoms, not by the microscope [@chen2021electron].
+:::
+::: {.column width="50%"}
+**Dose**
+
+- Each pattern has Poisson noise, as in Part I.
+- Use the correct noise model in the misfit.
+- Add prior knowledge: smoothness, atoms, a known probe.
+- More unknowns need more electrons. A model with many slices is not free.
+:::
+:::
+
+::: {.takeaway}
+When the result is wrong, improve the forward model and keep the loop. This was the last must-know of Part I, and here is its application.
+:::
+
+::: {.notes}
+- Purpose: the two limits and what the field does about them.
+- Multislice ptychography also gives some resolution in depth. The slices are some nanometres apart, the atoms within one slice are added up. So the depth resolution is much worse than the lateral resolution.
+- With the thin model, the image of a thick crystal shows wrong contrast and wrong atom positions. The old lecture had a figure of this from Chen and co-workers: at 8 nm the simple model works, at 15 and 30 nm it fails.
+- Dose: the statements of Act 5 of Part I hold without change. A prior helps at low dose and harms when it is wrong.
+- Thickness and dose pull in opposite directions: a thicker sample needs a model with more unknowns, and more unknowns need more electrons.
+:::
+
+## Checkpoint: limits {data-station="5"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. Why do electrons scatter several times in 20 nm of material, and X-rays do not? [→ Electrons interact **much more strongly** with matter.]{.fragment}
+2. Name the two operations that the multislice model repeats. [→ **Multiply** by a slice, **propagate** to the next slice.]{.fragment}
+3. You reconstruct a 30 nm crystal with the thin model. The misfit stays large. What do you change? [→ The **forward model**: use multislice.]{.fragment}
+4. Which part of the measurement is non-linear in the wave? [→ Only the **detector**.]{.fragment}
+
+::: {.notes}
+- Procedure: show the four questions, give two minutes, then reveal the answers one by one.
+- Question 4 is the base of the scattering-matrix method in Act 6.
+:::
+
+## {.act}
+
+::: {.act-kicker}
+Act 6 · Apply
+:::
+::: {.act-question}
+What do we see when we combine Part I and Part II?
+:::
+::: {.xp data-xp="redline" data-focus="6"}
+:::
+
+## Ptychographic atomic electron tomography {data-station="6"}
+
+::: {.columns}
+::: {.column width="52%"}
+**The idea**
+
+- Part I: a tilt series of dark-field images → 3D positions of heavy atoms.
+- Part II: ptychography → a phase image with light and heavy atoms.
+- Together: a tilt series of **4D-STEM scans**. Each scan gives one phase image. The phase images are the projections for tomography.
+
+**The sample:** a zirconium telluride structure inside a carbon nanotube [@pelz2023solving].
+:::
+::: {.column width="48%"}
+::: {.side}
+**Why this sample**
+
+- Chains of a transition metal and tellurium inside a nanotube have properties that the bulk material does not have.
+- With more than 2 or 3 chains, the structure cannot be found from one projection.
+- The nanotube is carbon: a dark-field image does not show it next to Zr and Te.
+:::
+:::
+:::
+
+::: {.takeaway}
+A phase image is a projection of the potential. So the tomography of Part I works with phase images, without change.
+:::
+
+::: {.notes}
+- Purpose: show the two lectures as one method, with a measured result from our own work.
+- The condition for tomography in Part I was: each image is a sum along the beam. The phase of a thin sample is the projected potential, so the condition holds.
+- The material: zirconium and tellurium atoms that fill the inner channel of a carbon nanotube with two walls. Such filled nanotubes are one-dimensional materials. Their structure depends on the diameter of the tube.
+- The data were recorded at the National Center for Electron Microscopy in Berkeley. Each tilt angle is one 4D-STEM scan.
+- The total dose was about $2\times10^5$ electrons per Å², similar to a classic experiment of atomic electron tomography.
+:::
+
+## The tilt series of phase images {data-station="6"}
+
+::: {.columns}
+::: {.column width="56%"}
+<video data-autoplay loop muted playsinline src="media/ptychotomo_tiltseries.mp4" style="width:100%"></video>
+
+[Ptychographic phase images of the filled nanotube at each tilt angle, after alignment.]{.muted}
+:::
+::: {.column width="44%"}
+![](img/ptychotomo_damage.jpg){width="100%"}
+
+[The same nanotube before (a), during (b) and after (c) the tilt series. Scale bar 5 nm.]{.muted}
+:::
+:::
+
+::: {.takeaway}
+The walls of the carbon nanotube are clearly visible in every phase image. The images before and after show almost no damage.
+:::
+
+::: {.notes}
+- Data: measured. Each frame of the movie is a ptychographic reconstruction of one 4D-STEM scan. The label gives the tilt angle.
+- Look at the lines above and below the bright core: these are the walls of the nanotube, single layers of carbon. A dark-field image of the same dose shows only the core.
+- Right side: a control that every tomography experiment needs. The object must not change during the tilt series. The three images are nearly the same.
+- The tilt range is limited, as in Part I. The missing wedge is here too.
+- Source: Pelz and co-workers, Nature Communications 2023 [@pelz2023solving].
+:::
+
+## Reconstructed probes {data-station="6"}
+
+![](img/ptychotomo_probes.png){fig-align="center" height="690"}
+
+::: {.takeaway}
+Ptychography solves for the probe at every tilt angle. Lens errors that change during the experiment do not go into the phase images.
+:::
+
+::: {.notes}
+- Data: measured. Each panel is the probe that the algorithm found for one tilt angle. The colour is the phase, the brightness is the amplitude.
+- The probes are not the same. The focus and the lens errors drift during an experiment of several hours.
+- In a classic image, such a change of the probe blurs the image, and nobody knows by how much.
+- Here the probe is part of the solution. This is a large practical advantage for a long experiment such as a tilt series.
+- Optional slide: skip it if you are late.
+:::
+
+## From phase images to a volume {data-station="6"}
+
+::: {.columns}
+::: {.column width="50%"}
+<video data-autoplay loop muted playsinline src="media/ptychotomo_volume.mp4" style="width:100%"></video>
+
+[The reconstructed volume: nanotube walls (blue) and the Zr–Te core (green).]{.muted}
+:::
+::: {.column width="50%"}
+<video data-autoplay loop muted playsinline src="media/ptychotomo_ucavg.mp4" style="width:78%"></video>
+
+[The core repeats along the tube. Projections after averaging over the repeat units.]{.muted}
+:::
+:::
+
+::: {.takeaway}
+Tomography of the phase images gives the volume. Averaging over repeat units uses prior knowledge: the structure is periodic along the tube.
+:::
+
+::: {.notes}
+- Data: measured. Left: the 3D reconstruction from the aligned phase images, with the methods of Part I. The two walls of the nanotube and the core are separate in 3D.
+- Right: the core has a repeat unit along the axis of the tube. The repeat units were cut out, aligned with a precision below one pixel, and averaged. The noise goes down strongly.
+- This is a prior in the sense of Part I, Act 5: periodicity along one direction. It is correct only if the structure is really periodic. The single volume on the left is the check.
+- The price: the averaged projections have a high signal, but the missing wedge stays.
+:::
+
+## The result: an atomic model with a new core structure {data-station="6"}
+
+![](img/ptychotomo_model_a.png){fig-align="center" height="330"}
+
+![](img/ptychotomo_model_b.png){fig-align="center" height="330"}
+
+::: {.takeaway}
+Tracing the atoms in the volume gives a model of composition Zr₁₁Te₅₀: a ZrTe₂ core inside a ZrTe₃ shell, inside the nanotube.
+:::
+
+::: {.notes}
+- Data: the atomic model that was built from the traced volume.
+- The steps are those of Part I: find the maxima of the volume, assign an element to each, build a model. Zirconium and tellurium differ in their phase shift.
+- The structure has a shell of ZrTe₃ chains and a core of ZrTe₂, with chains of tellurium between them. The core structure was not known before. A calculation with density functional theory confirmed that it is stable.
+- Limit of this experiment: the carbon walls are resolved as walls, but single carbon atoms in the walls are not resolved. The cause is the missing wedge.
+- For the students: this is a complete example of computational microscopy. Measurement: a tilt series of 4D-STEM scans. Model: probe times object, then projection. Algorithm: two loops and one prior.
+:::
+
+## The next limit: thick samples in 3D {data-station="6"}
+
+::: {.columns}
+::: {.column width="46%"}
+![](img/smatrix_geometry.png){height="640"}
+:::
+::: {.column width="54%"}
+- Ptychographic tomography uses the thin model at each tilt. It works up to about 8 to 10 nm at atomic resolution.
+- A thicker sample scatters several times. A phase image is then not a projection.
+
+**Another route to depth: parallax.** The probe is a cone of rays. Each ray sees the sample from a slightly different direction. A thick sample looks different along each ray.
+
+**The unknown:** the scattering matrix of Act 5. It holds one exit wave for each ray direction [@pelz2021phase].
+:::
+:::
+
+::: {.takeaway}
+One 4D-STEM data set already contains views from many directions inside the aperture cone. With a model for multiple scattering, they give depth information.
+:::
+
+::: {.notes}
+- Purpose: an outlook to current research, with the scattering matrix as the link to Act 5.
+- Parallax in daily life: when you move your head, near objects move against far objects. From the size of the movement you estimate the distance.
+- In the microscope the aperture cone has an opening of some 20 to 30 mrad, about 1.5 degrees. This is a very small "movement of the head", so the depth resolution is nanometres, not atoms.
+- The forward model: the sample acts linearly on each plane wave of the cone. The scattering matrix stores the result. The detector takes the square.
+- The inverse problem: find the scattering matrix from the 4D-STEM data. For a thick sample this is some thousand complex images, so more measurements are necessary: several scans at different defocus values.
+- The figure shows the geometry: a sample of 24 nm thickness, two rays of the cone, and the two views that they give.
+:::
+
+## 3D information from a single view {data-station="6"}
+
+::: {.columns}
+::: {.column width="62%"}
+![](img/smatrix_result.png){width="100%"}
+:::
+::: {.column width="38%"}
+<video data-autoplay loop muted playsinline src="media/smatrix_depth.mp4" style="width:100%"></video>
+
+[Slices at different depths, calculated from one viewing direction.]{.muted}
+:::
+:::
+
+::: {.takeaway}
+The reconstructed scattering matrix gives strong contrast for light and heavy atoms in a thick sample, and depth information at the scale of nanometres, without a tilt series.
+:::
+
+::: {.notes}
+- Data: measured. The sample is a tantalum telluride structure inside a carbon nanotube, on a thicker support.
+- Left, upper row: the classic dark-field image, and two phase images that were calculated from the scattering matrix for two ray directions, 0° and 5°. Parts of the sample at different heights shift against each other between the two views.
+- Left, lower row: details with the atomic structure.
+- Right: the movie goes through the depth. Parts of the sample come into focus at different heights.
+- Limits: the depth resolution is some nanometres. It is set by the opening angle of the cone. For atomic resolution in depth, a tilt series is still necessary.
+- Source: Pelz and co-workers, Physical Review Research 2021 [@pelz2021phase].
+:::
+
+## The red line, complete
+
+::: {.xp data-xp="redline" data-mode="summary"}
+:::
+
+::: {.notes}
+- Purpose: one picture of the 90 minutes.
+- Walk along the line. Measure: one diffraction pattern at every probe position, four dimensions. Model: multiply, Fourier transform, square; the detector loses the phase. Reduce: virtual detectors and the centre of mass, fast and direct. Invert: ptychography, the loop of Part I with overlapping probes. Limits: dose and thickness; the multislice model. Apply: phase images as projections for tomography; the scattering matrix.
+- The arrow back from Limits to Model: when the model fails, improve the forward model and keep the loop. Multislice is the example.
+:::
+
+## Must-know
+
+::: {.mustknow}
+::: {.mk}
+[1]{.mk-n} [4D-STEM: a 2D diffraction pattern at every position of a 2D scan. The camera keeps the directions of the electrons.]{.mk-t}
+:::
+::: {.mk}
+[2]{.mk-n} [The aperture angle sets the probe size, $d\approx0.61\,\lambda/\alpha$. Probe size and scan step are independent choices.]{.mk-t}
+:::
+::: {.mk}
+[3]{.mk-n} [A thin sample shifts the phase of the wave: $O=e^{i\varphi}$, with $\varphi$ proportional to the projected potential.]{.mk-t}
+:::
+::: {.mk}
+[4]{.mk-n} [Forward model: $I_p=|\mathcal F[P(\mathbf r-\mathbf r_p)\,O(\mathbf r)]|^2$. Multiply, Fourier transform, square. Not linear.]{.mk-t}
+:::
+::: {.mk}
+[5]{.mk-n} [Phase problem: the detector records intensity only. One pattern does not give the image.]{.mk-t}
+:::
+::: {.mk}
+[6]{.mk-n} [Virtual detectors: bright field and dark field are sums over regions of the pattern, chosen after the experiment.]{.mk-t}
+:::
+::: {.mk}
+[7]{.mk-n} [The centre of mass of the pattern measures the phase gradient. It is direct, linear, and uses all electrons.]{.mk-t}
+:::
+::: {.mk}
+[8]{.mk-n} [Ptychography: simulate, compare, correct with overlapping probes. It gives phase, probe, and resolution beyond the aperture.]{.mk-t}
+:::
+::: {.mk}
+[9]{.mk-n} [Thick samples scatter more than once. Multislice: multiply by a slice, propagate, repeat.]{.mk-t}
+:::
+::: {.mk}
+[10]{.mk-n} [Phase images are projections: ptychography + tomography gives light and heavy atoms in 3D.]{.mk-t}
+:::
+:::
+
+::: {.notes}
+- These ten statements are the summary of the lecture and the scope for the exam.
+- Return to the three numbers of the first slide. 4: the dimensions of the data. 99.7 %: the electrons that a dark-field image does not use in our thin sample. 8 nm: the thickness where the thin model fails at atomic resolution.
+- Typical exam questions: describe a 4D-STEM data set; write the forward model of a thin sample and name its three steps; explain the phase problem; explain how a virtual dark-field image is calculated; describe one iteration of ptychography; explain why overlap is necessary; describe the multislice model and say when it is necessary.
+:::
+
+## Self-study
+
+::: {.columns}
+::: {.column width="55%"}
+**Try it yourself**
+
+- All explainers of today run in the browser. Open the slides and change the parameters.
+- The simulation is small: `xp/sim.js` and `xp/prep/make_figs.py` in the source of these slides. The forward model and the ptychography loop are about 40 lines of Python.
+- Exercise: in `make_figs.py`, change the defocus of the probe to zero and run the ptychography again. Explain the result.
+
+**Reading:** Ophus on 4D-STEM [@ophus2019four]; Rodenburg and Faulkner, the original algorithm [@rodenburg2004phase]; Kirkland on the multislice method [@kirkland2020advanced].
+:::
+::: {.column width="45%"}
+::: {.takeaway}
+**The two lectures in one sentence**
+
+Record measurements that contain the information, write down how the object makes them, and let a loop find the object that fits. Tomography and ptychography are two examples of the same idea.
+:::
+:::
+:::
+
+::: {.notes}
+- The slides are online, with all sources. Students who know some Python can run the scripts on a laptop. No GPU is necessary.
+- The exercise: with a focused probe and a scan step of 0.5 Å the probes overlap less in real space. The loop converges more slowly or to a worse image. This shows why a defocused probe is common in ptychography.
+- Open software for real data: py4DSTEM [@savitzky2021py4dstem].
+- Close with the sentence on the right. It is the message of both lectures.
+:::
+
+<!-- BEGIN prev-next -->
+
+## Continue
+
+- &larr; Previous: [Unit 01 &mdash; Inverse problems & electron tomography](../01_inverse_problems_tomography/01_intro.html)
+- [All courses](../../index.html)
+
+<!-- END prev-next -->
+
+## References
+
+::: {#refs}
+:::
