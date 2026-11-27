@@ -116,7 +116,7 @@ def fig_backproject():
     fig, ax = plt.subplots(1, 5, figsize=(22, 4.9))
     for a, m in zip(ax[:4], [1, 4, 12, K]):
         b = aet.backproject(y[o[:m]], th[o[:m]], n)
-        show(a, b, f"{m} projection{'s' if m > 1 else ''} smeared back")
+        show(a, b, f"{m} projection{'s' if m > 1 else ''}")
     f = aet.fbp(y, th, n)
     show(ax[4], np.maximum(f, 0), "44, filtered")
     print(f"  back-projection without filter: correlation with the object {corr(aet.backproject(y, th, n), obj):.2f}; filtered {corr(f, obj):.2f}")
@@ -221,5 +221,9 @@ def fig_volume():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        for name in sys.argv[1:]:
+            globals()[f"fig_{name}"]()
+        sys.exit()
     fig_tilt(); fig_project(); fig_backproject(); fig_sampling(); fig_wedge(); fig_measured(); fig_volume()
     fig_prior(fig_iterate())
