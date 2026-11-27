@@ -75,6 +75,12 @@ Central link index for lecture decks and units.
 - **Unit 13: Integration, limits, and reflection** — [Slides](https://pelzlab.science/public_presentations/ml_for_characterization_and_processing/unit13_reflection/14_reflection.html) · [Source](./ml_for_characterization_and_processing/unit13_reflection/14_reflection.qmd)
 <!-- END units:ml_for_characterization_and_processing -->
 
+## Computational Microscopy
+
+<!-- BEGIN units:computational_microscopy -->
+- **Unit 01: Inverse problems & electron tomography** — [Slides](https://pelzlab.science/public_presentations/computational_microscopy/01_inverse_problems_tomography/01_intro.html) · [Source](./computational_microscopy/01_inverse_problems_tomography/01_intro.qmd)
+<!-- END units:computational_microscopy -->
+
 ## Conference Talks
 
 - **2025 MC** — [Slides](https://pelzlab.science/public_presentations/conference_talks/2025_MC/template.html) · [Source](./conference_talks/2025_MC/template.qmd)
