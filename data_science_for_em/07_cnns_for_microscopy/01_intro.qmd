@@ -1,4 +1,19 @@
 ---
+# How this deck works
+# - Every <div class="xp" data-xp="NAME"> is an interactive explainer. xp/main.js mounts it when its slide shows.
+# - The widget code is in xp/*.js (no external libraries; the deck runs offline). Test page: xp/dev.html?w=NAME.
+#   The networks run in the browser (xp/w7-common.js has the forward passes of the patch CNN and of the U-Net).
+# - All explainers use real, openly licensed EM data: the four HAADF-STEM images of Weeks 5 and 6 (one oxide
+#   interface, STEM-Bank-26), on one grid of 20 pm per pixel, with a label for every pixel (xp/prep/make_images.py).
+#   xp/prep/make_nets.py trains every network (PyTorch) and prints every number that the notes quote.
+#   xp/prep/make_figs.py makes the static figures img/fig_*.png and img/kpi_*.png from the stored results.
+# - `data-station="k"` on a slide draws the red-line rail (six stations, xp/redline.js) at the top right.
+# - Timing plan (90 min, 54 slides on the main path): opening 0-5 (3 slides), Convolution 5-17 (6), Layer 17-31 (7),
+#   Depth 31-45 (8), U-Net 45-59 (8), Validate 59-71 (7), Explain 71-85 (8), wrap-up 85-89 (4).
+#   Guide: an explainer slide 3 min, a derivation 2 min, a figure or table 1.5 min, a checkpoint 2-3 min.
+# - If you are late, skip (each is self-contained and its notes say so): "Kernels: designed and learned",
+#   "Architectures in one table", "Training: the loss falls, the IoU rises", "Grad-CAM: a coarse map from the last layer".
+#   That saves about 6 min. Backup slides after "Continue".
 title: |-
   Data Science for Electron Microscopy<br>
   Week 7: CNNs & U-Nets for microscopy
@@ -9,6 +24,11 @@ author:
   - Institute of Micro- and Nanostructure Research
 bibliography: ref.bib
 csl: custom.csl
+resources:
+  - xp/*.js
+  - xp/*.css
+  - xp/dev.html
+  - xp/data/*.json
 execute:
   eval: false
   echo: true
@@ -19,7 +39,9 @@ format:
     height: 1080
     template-partials:
     - title-slide.html
-    css: custom.css
+    css:
+    - custom.css
+    - xp/xp.css
     theme: custom.scss
     slide-number: c/t
     logo: eclipse_logo_small.png
@@ -29,809 +51,1060 @@ format:
       side: left
       loadIcons: true
     footer: ©Philipp Pelz - FAU Erlangen-Nürnberg - Data Science for Electron Microscopy
+    include-after-body:
+      text: |
+        <script type="module" src="xp/main.js"></script>
 ---
 
+## Three numbers you will understand today
 
-<!-- ===== §0. Recap + roadmap ===== -->
+::: {.claim}
+Week 6: a dense network on 16 × 16 pixels reached 96 % on a new image, and a shift by 120 pm broke it. Today the architecture knows that its input is an image.
+:::
 
-## Recap: Week 6 and today's question
+::: {.kpi-row}
+::: {.kpi .fragment}
+[9 → 95 %]{.big}
 
-:::: {.incremental}
-- **Week 6:** neural networks from first principles — perceptron, MLP, activations, softmax/cross-entropy, autograd and backprop, initialisation, batch/layer norm, training diagnostics.
-- Core insight: a network is *empirical-risk minimisation by gradient descent* on a composition of learnable maps; backprop gives $\nabla_\theta \hat{R}$ for free.
-- **Gap:** an MLP flattens every image into a vector. A 1024×1024 HAADF image into one dense layer with 1000 neurons already needs **one billion weights** — and the top-left and bottom-right pixels are unrelated inputs.
-- **Today's question:** how do we build spatial structure into the architecture — locality, "same feature anywhere", hierarchy — and how do we check *what* the trained network actually looks at?
-- **Answer:** convolutional networks, U-Nets for per-pixel segmentation, and saliency-type explanations.
-::::
+![](img/kpi_shift.png){.kpi-img fig-alt="Two bars after a shift of the test patches by 120 picometres: the dense network of Week 6 at 9 percent, the convolutional network at 95 percent"}
 
-:::: {.notes}
-- Open by recalling the Week 6 slide "when NOT to use a deep net": dense MLP on raw images. Today is the fix.
-- The one point to land: CNNs are not a different paradigm; they are MLPs with locality and weight sharing baked in. Loss, backprop, Adam, BatchNorm from Week 6 all still apply unchanged.
-- Misconception to preempt: "CNNs are for photos." CNNs work on any grid-structured signal: spectral images, diffraction patterns, EELS maps, simulated fields, 1-D spectra and time series.
-- New this year: explainability is taught *with* the model family. CNNs get saliency, Grad-CAM, occlusion and the shortcut-learning demo today — not in a separate week.
-- Pacing: 3 minutes. Transition: "Here is the map for today."
-::::
+[after a shift by 120 pm: the dense network of Week 6, and a CNN with 3 × fewer weights]{.lbl}
 
-## Road map, learning outcomes and self-study
+[→ Acts 1 to 3 · Convolution, Layer, Depth]{.act-tag}
+:::
+::: {.kpi .fragment}
+[98 %]{.big}
 
-:::: {.columns}
-:::: {.column width="55%"}
-**Road map (≈90 min)**
+![](img/kpi_pixels.png){.kpi-img fig-alt="An atomic-resolution image with every atom column coloured by its predicted class"}
 
-1. Why MLPs fail on images
-2. Convolution: kernels, stride/padding, channels
-3. Weight sharing, equivariance vs invariance, symmetry
-4. Pooling, receptive field, hierarchy
-5. Architectures: LeNet → AlexNet → VGG → ResNet
-6. U-Net segmentation: IoU/Dice, class imbalance, validation, EM cases
-7. Explainability: saliency, Grad-CAM, occlusion, shortcuts
-8. Failure modes, checklist, notebook, Week 8 preview
-::::
-:::: {.column width="45%"}
-**After today you can …**
+[pixel accuracy of a U-Net on a new image. The answer "all background" gets 91 %.]{.lbl}
 
-- compute output shapes, parameter counts and receptive fields of a CNN;
-- distinguish translation *equivariance* from *invariance* and say which a task needs;
-- explain why skip connections make deep nets (ResNet) and sharp masks (U-Net) possible;
-- evaluate a segmentation with IoU/Dice and handle class imbalance;
-- produce and critically read saliency, Grad-CAM and occlusion maps.
-::::
-::::
+[→ Acts 4 + 5 · U-Net, Validate]{.act-tag}
+:::
+::: {.kpi .fragment}
+[0.69 → 0.23]{.big}
 
-:::: {.notes}
-- Orientation only — 1–2 minutes. Point out the two anchors: the U-Net section (the workhorse for EM segmentation) and the shortcut-learning demo (the trust lesson).
-- Self-study: `notebooks/week07_cnn_segmentation.ipynb` — kernels, an equivariance check, a tiny U-Net trained on synthetic particle images on CPU, saliency on a failure case, and the shortcut demo. Pointer slide near the end.
-- Timing plan (90 min):
-  - 0–4 min: recap + road map (2 slides)
-  - 4–7 min: §1 why MLPs fail (2 slides)
-  - 7–17 min: §2 convolution, grain example, formula, kernels, stride/padding/channels (5 slides)
-  - 17–26 min: §3 weight sharing, equivariance, rotations, three routes to symmetry, inductive bias (5 slides)
-  - 26–34 min: §4 pooling, max-pool example, receptive field, feature hierarchy (4 slides)
-  - 34–42 min: §5 timeline, LeNet/AlexNet, VGG, ResNet (4 slides)
-  - 42–58 min: §6 U-Net (2), metrics, class imbalance, tiny U-Net, validation, two EM case studies (8 slides)
-  - 58–70 min: §7 explainability — why, three methods, shortcut demo, segmentation failure, sanity checks (5 slides)
-  - 70–75 min: §8 failure modes + checklist, notebook pointer (2 slides)
-  - 75–81 min: summary, must-know, Week 8 teaser (3 slides)
-  - 81–90 min: questions / slack (≈5 min) + buffer for discussion of the shortcut demo
-- Backup slides after the "Continue" slide (residual-block details, Au nanoparticle case study) — use on request.
-- Transition: "Start with the concrete problem — why does a plain MLP fail on microscopy images?"
-::::
+![](img/kpi_ramp.png){.kpi-img fig-alt="Mean IoU of the U-Net against the amplitude of an intensity ramp: it falls steeply for positive ramps"}
 
-<!-- ===== §1. Why MLPs fail on images ===== -->
+[IoU of the film columns when a smooth intensity ramp lies over the image]{.lbl}
 
-## The parameter explosion: a concrete count
+[→ Act 6 · Explain]{.act-tag}
+:::
+:::
 
-![MLP parameter count vs a single convolutional layer for images of increasing size. Note the log scale. A 1024×1024 image with 1000 hidden neurons requires ~10⁹ weights; 64 conv filters of size 3×3 require only 576.](img/mlp_parameter_explosion.png){width="70%"}
+::: {.notes}
+- Open with the promise of last week. The last slide of Week 6 said: the patch network needed a column finder, and one shift by 60 pm hurt it. Next week the architecture knows that its input is an image. Today we test that.
+- Do not explain the numbers now. Say: "By the end you can explain each of them." Come back to them on the summary slide.
+- 9 → 95 %: the task of Week 6, one 16 × 16 patch around each candidate, three classes. Trained on images A, C, D, tested on image B. We shift every test patch by 2 samples, 120 pm. The dense network of Week 6 falls from 96.0 % to 8.8 %. A convolutional network with global pooling, 5 987 parameters instead of 18 627, goes from 97.1 % to 95.2 %.
+- 98 %: a U-Net gives a class to every pixel of the image: background, substrate column, film column. On a new image 98.2 % of the pixels are right. But 90.8 % of the pixels are background. A network that says "background" everywhere gets 90.8 % and finds no column. So the accuracy is the wrong number here. Act 5.
+- 0.69 → 0.23: we add a smooth intensity ramp over image B. A thickness wedge or a contamination gradient does this in a real specimen. Every column stays where it is. The IoU of the film columns falls from 0.69 to 0.23. The network uses a feature that is not the physics. Act 6.
+- The plot of today: a convolution builds the translation symmetry into the model; a U-Net labels every pixel; the right score is IoU, not accuracy; and a high score does not show that the network looks at the right thing.
+- The pictures come from xp/prep/make_figs.py, from the stored results of xp/prep/make_nets.py.
+:::
 
-:::: {.notes}
-- Walk through the four bars explicitly. Left three: MLP on a 64×64, 256×256, and 1024×1024 image. Right: a single convolutional layer with 64 filters of size 3×3.
-- The one point to land: the CNN bar is not visible at this scale — it is down at 576 parameters while the MLP is at 10⁹.
-- Misconception to preempt: "more parameters = better." With small EM datasets (50–500 images), 10⁹ parameters means perfect memorisation of the training set and zero generalisation.
-- EM anchor: a real 4D-STEM scan is 512×512 real-space × 128×128 momentum-space. Even the spatial slice is 262,144 pixels. No sane practitioner runs a dense MLP on that.
-- Forward link: weight sharing is the mechanism that collapses 10⁹ to 576 — that is the next conceptual pivot.
-- Transition: "The parameter count is one problem. The second problem is spatial blindness."
-::::
+## Today's red line: from one template to a network you can question
 
-## Three failures of MLPs on images
+::: {.xp data-xp="redline"}
+:::
 
-| Problem | MLP behaviour | CNN fix |
+::: {.notes}
+- This is the map of the lecture. Six stations, each one question. The rail at the top right of every slide shows where we are.
+- 1 Convolution: slide one small template over the image; multiply and sum at every position. This is the matched filter of Week 2.
+- 2 Layer: a convolutional layer is a dense layer with two rules: each unit looks at a small neighbourhood, and all units share the same weights. Few weights, and a shift of the input gives the same shift of the output.
+- 3 Depth: one 3 × 3 layer sees 60 pm. Stacks of layers and pooling let a unit see more. Very deep stacks need residual connections to train.
+- 4 U-Net: no column finder, no patches. The network takes the whole image and returns a class for every pixel.
+- 5 Validate: with 91 % background, the pixel accuracy says little. IoU and Dice. A split by image.
+- 6 Explain: where does the network look? Saliency and occlusion maps. Then an intervention: change the image in a way that must not matter, and watch.
+- The dashed arrow: when the network uses a shortcut, a larger network does not help. Go back to the training data.
+- Learning outcomes (one per station): (1) compute a convolution by hand and explain it as template matching; (2) count the parameters and the output size of a convolutional layer, and state its equivariance; (3) compute a receptive field, explain pooling, and explain why residual connections make depth trainable; (4) describe the parts of a U-Net and its per-pixel loss; (5) compute IoU and Dice, and choose a loss and a split for a segmentation; (6) make a saliency and an occlusion map, and test an explanation with an intervention.
+:::
+
+## From one label per patch to one label per pixel
+
+![Image B of Weeks 5 and 6. (a) Week 6: a column finder gives the candidates; the network sees one 16 × 16 patch (0.9 nm) and returns one class. (b) Today: every pixel has a label: substrate column (blue), film column (orange), background. (c) Detail at the interface. Data: STEM-Bank-26 [@hollyer2026stembank].](img/fig_task.png){width="100%" fig-alt="Three panels: the atomic-resolution image with one patch window marked, the same image with coloured discs on every labelled atom column, and a zoom across the substrate-film interface"}
+
+::: {.claim}
+Same specimen, same four images, same leave-one-image-out folds. New: *one grid of 20 pm for all images*, and a label for every pixel.
+:::
+
+::: {.notes}
+- Purpose: recall the data set and introduce the new target. Everything today is computed from the four images of Weeks 5 and 6.
+- The data: four HAADF-STEM images of one cross-section, an oxide film on a LaAlO₃ substrate with an amorphous layer on top. STEM-Bank-26, licence CC BY 4.0. The substrate is on the left (bright square lattice, 0.38 nm), the film in the middle (darker, a second sublattice), the amorphous layer on the right.
+- Panel a is the input of Week 6: the column finder of Week 5 gives 2 266 candidates; the network sees a patch of 0.9 nm around each one.
+- Panel b is the target of today. The four images have different pixel sizes, 4.7 to 15.5 pm. We sample all of them on one grid of 20 pm per pixel; the images are then 387 to 502 pixels wide. This is the rule "measure in nm, not in pixels" of Week 5 again.
+- The labels: a disc of radius 70 pm around each labelled column of Week 5: class 1 substrate column, class 2 film column. All other pixels are background, also the noise maxima of the amorphous layer. Pixels near a candidate without a label, and a border of 0.45 nm, get no label; they do not count in the loss and in the scores.
+- Look at the numbers: of 689 530 labelled pixels, 90.96 % are background, 5.22 % substrate column, 3.82 % film column. Keep this in mind for Act 5.
+- The labels come from the column finder and the zone boundaries of Week 5. They are not perfect. Some "no column" maxima near the film are probably weak film columns (Week 6). A network can only be as good as its labels.
+- The one point to land: the task changes from "what is this candidate?" to "what is at every pixel?". The network must then also find the columns.
+:::
+
+<!-- ===== Act 1. Convolution ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 1 · Convolution
+:::
+::: {.act-question}
+What does one small template do to an image?
+:::
+::: {.xp data-xp="redline" data-focus="1"}
+:::
+
+## A dense layer gives every pixel its own weight {data-station="1"}
+
+| | Week 6 patch (16 × 16) | Image B (502 × 502) |
 |---|---|---|
-| Parameter explosion | $D \times M$ weights per layer | $C_{out}(C_{in}k^2+1)$ kernel weights |
-| No spatial structure | flattened: neighbours become unrelated inputs | local receptive field: a $k \times k$ patch |
-| No translation awareness | a shifted precipitate is a new input vector | weight sharing: one kernel applied everywhere |
+| inputs | 256 | 252 004 |
+| weights of one dense layer with 64 units | 16 448 | **16.1 million** |
+| a shift by one sample | another input vector | another input vector |
+| knows which pixels are neighbours | no | no |
 
-:::: {.fragment}
-CNNs are MLPs with **locality and weight sharing built in as hard constraints**.
-::::
+::: {.claim}
+Week 6: a shift by 120 pm took the dense network from 96 % to *9 %*. Three problems: too many weights, no notion of a neighbour, no shift symmetry.
+:::
 
-:::: {.notes}
-- Spatial structure: draw a 4×4 image flattened to a vector of 16 numbers. Ask: "Which two numbers were neighbours in the image?" You cannot tell from the vector. After flattening, pixel (100,100) and (200,200) are unrelated input coordinates — yet a grain boundary or an atomic column is defined by its immediate neighbourhood (a 1–3 nm boundary strip is decided by the 10–20 pixels around it).
-- Translation: if a precipitate moves 5 pixels, the MLP sees a completely different input vector and must have learned the same pattern at every position. "Where's Waldo": you scan with a template, you do not memorise where Waldo was last week. The property we want is translation **equivariance**: shift the input → the feature response shifts by the same amount.
-- Misconception to preempt: "convolution gives translation *in*variance." Conv layers give equivariance; invariance comes from pooling / global average pooling (later today).
-- Misconception to preempt: "CNNs are always better than MLPs." For tabular, non-spatial data (composition, temperature) MLPs or linear models are often preferable.
-- The one point to land: locality + weight sharing = convolution. Everything else (padding, stride, pooling, channels) is implementation detail.
-- EM anchor: the spatial correlation CNNs exploit is the physics-driven correlation from Week 2 (sampling, Nyquist): nearby pixels sample the same continuous field.
-- Transition: "Let us now look at the core operation — convolution."
-::::
+::: {.notes}
+- Purpose: show why the dense network of Week 6 does not scale to images, with numbers.
+- Count with the students. A dense layer connects every input to every unit. For the 16 × 16 patch: 256 inputs times 64 units plus 64 biases is 16 448. For the whole image B, 502 × 502 = 252 004 inputs: 16.1 million weights in the first layer alone. We have four images. That is far more weights than labelled pixels.
+- Problem 1, the count: too many weights for the data. Week 4: more parameters than data means overfitting.
+- Problem 2, no neighbours: Week 6 ended with a thought experiment. Shuffle the 256 pixels of every patch in the same way. The dense network gives the same accuracy. It does not know that pixel 17 is next to pixel 18. But in an image, nearby pixels belong together: a column is a spot of a few pixels.
+- Problem 3, no shift symmetry: a column that moves by one pixel is the same column. For the dense network it is a different input vector, and the weights of the new pixels must learn the pattern again. The result of Week 6: 96.0 % on the test image, 8.8 % after a shift by 2 samples.
+- Ask: "What would a microscopist want instead?" A detector for a column that works at every position. That is a template that we slide over the image. Next slide.
+- The one point to land: a dense layer has no knowledge of images. We will build two pieces of knowledge into the layer: locality and the same weights everywhere.
+:::
 
-<!-- ===== §2. Convolution: the sliding feature detector ===== -->
+## Slide, multiply, sum: one template at every position {data-station="1"}
 
-## Convolution: a sliding feature detector
+::: {.xp data-xp="conv"}
+:::
 
-:::: {.columns}
-:::: {.column width="50%"}
-![Two-dimensional cross-correlation (the operation CNNs actually use): the 3×3 kernel slides over the input; at each position nine products are summed into one output value.](img/correlation.svg){width="100%"}
-::::
-:::: {.column width="50%"}
-:::: {.incremental}
-- Slide a small **kernel** (e.g. 3×3 weights) across the image.
-- At each position: multiply with the patch, sum → one output value.
-- Output = **feature map**: how strongly the kernel's pattern appears at each location.
-- $C_{out}$ kernels in parallel → $C_{out}$ feature maps.
-::::
-::::
-::::
+::: {.notes}
+- Purpose: the students see the operation, number by number, on a real image.
+- The setting: a window of image B, 2.4 nm, with substrate on the left and film on the right. The red frame is the kernel. The middle shows the arithmetic at the frame: image values, kernel weights, their products, the sum plus the bias. The right panel shows the output for every position.
+- Demo, step 1: kernel "mean 3 × 3". Drag the frame. The output is the local mean: a smoothed image. This is the smoothing of Week 5.
+- Demo, step 2: "edge: left to right" (Sobel). The output is large where the intensity rises from left to right: the left flank of each column is negative, the right flank positive. At the interface the whole column of output values changes sign.
+- Demo, step 3: "column template 9 × 9", a Gaussian minus its mean. The output has a peak on every column. This is the matched filter of Week 2, and the first step of the column finder of Week 5. A convolution is template matching.
+- Demo, step 4: "learned: U-Net layer 1". These are kernels that the U-Net of Act 4 learned from the data. Step through a few with the slider. Some smooth, some find edges in one direction, some find spots. Nobody designed them.
+- Demo, step 5: switch ReLU on. Negative outputs become zero. What is left marks where the pattern of the kernel is present.
+- The readout: 9 weights and one bias, used at every one of the 14 400 positions of the window. That is weight sharing, the topic of Act 2.
+- The one point to land: a convolution computes, at every position, how much the image looks like the kernel there.
+:::
 
-:::: {.notes}
-- Narrate one output value explicitly: "align the 3×3 kernel at position (i,j), multiply the 9 overlapping pixels by the 9 kernel weights, sum the 9 products → one number. Slide one pixel to the right; repeat."
-- The one point to land: the sliding gives locality (only a local patch is used) AND translation equivariance (the same kernel visits every location).
-- Misconception to preempt: "convolution flips the kernel." That is strict mathematical convolution. CNN libraries implement cross-correlation (no flip). Since kernels are learned, the distinction does not matter.
-- Misconception to preempt: "this is slow." GPUs evaluate all output positions in parallel with BLAS-level matrix operations.
-- EM anchor: a 3×3 "bright centre, dark surround" kernel on a HAADF image responds wherever an atomic column is — a column feature map.
-- Transition: "Let me show this on a synthetic grain image."
-::::
+## The discrete convolution {data-station="1"}
 
-## Convolution on a synthetic grain image
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **One output pixel:** $\;y_{ij}=b+\sum_{u=0}^{k-1}\sum_{v=0}^{k-1} w_{uv}\,x_{i+u,\,j+v}$
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **The same** $w$ and $b$ for every $(i,j)$: $k^2+1$ parameters, for any image size.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Cost:** $k^2$ multiplications per output pixel. 3 × 3 on 502 × 502: 2.3 million.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Name:** this is the *cross-correlation*. The mathematical convolution flips $w$. For a learned $w$ the flip does not matter.
+:::
+:::
 
-![Convolution applied to a synthetic two-grain microstructure. Left: input image (two grains with different intensities, separated by vertical and horizontal boundaries). Centre-left: vertical Sobel kernel responds strongly at the vertical grain boundary. Centre-right: horizontal Sobel responds at the horizontal boundary. Right: Gaussian blur smooths noise. All kernels are 3×3; weights are hand-set, not trained.](img/convolution_feature_maps.png){width="90%"}
+```python
+def corr2d(x, w, b=0.0):                        # x: image (H, W), w: kernel (k, k)
+    k = w.shape[0]; H, W = x.shape
+    y = np.empty((H - k + 1, W - k + 1))
+    for i in range(H - k + 1):
+        for j in range(W - k + 1):
+            y[i, j] = np.sum(w * x[i:i + k, j:j + k]) + b    # multiply, sum: one dot product
+    return y
+```
 
-:::: {.notes}
-- Point out explicitly: the two feature maps highlight *different* boundaries — vertical Sobel fires at the vertical boundary, horizontal Sobel fires at the horizontal boundary. Neither is a correct "grain boundary detector" by itself; you need both in combination.
-- The one point to land: one 3×3 kernel produces one feature map. A CNN uses many kernels simultaneously, building a richer description.
-- Misconception to preempt: "CNNs apply edge detectors." At the first layer, some learned kernels do resemble Sobel. But deeper layers learn highly abstract detectors that do not resemble any named filter.
-- EM anchor: in a STEM experiment, you might want one feature map for atomic-column positions, one for the background, one for defect signatures. A single convolutional layer can extract all three simultaneously.
-- Transition: "Let us look at specific hand-set kernels to build intuition before we let the network learn them."
-::::
+::: {.notes}
+- Write the formula on the board while the fragments appear.
+- Step 1: the output at position (i, j) is the dot product of the kernel with the k × k window of the image that starts there, plus a bias. It is a neuron of Week 6 with k² inputs.
+- Step 2: the important part. The weights do not depend on (i, j). One small set of numbers is used everywhere. For a 3 × 3 kernel: 10 parameters. The image can be 16 pixels or 5 000 pixels wide.
+- Step 3: the compute grows with the image, the parameters do not. Convolutions are cheap on a GPU, because all positions can be computed at the same time.
+- Step 4: a remark on the name. In signal processing, convolution flips the kernel: w at (−u, −v). Deep-learning libraries compute the cross-correlation and call it convolution. Week 2 used the flip for the point-spread function. For a learned kernel the network just learns the flipped kernel; nothing changes.
+- The code: two loops, five lines. The output is smaller than the input by k − 1 in each direction ("valid" convolution). Padding fixes that on a later slide. Notebook exercise 1 writes this function and compares it with PyTorch.
+- In PyTorch: `F.conv2d(x, w, b, padding=1)` with x of shape (N, C, H, W): images in a batch, channels, height, width.
+- The one point to land: a convolution is one neuron, applied at every position with the same weights.
+:::
 
-## The discrete convolution formula
+## Kernels: designed and learned {data-station="1"}
 
-For input image $I$ and kernel $K$:
+![Top: four designed kernels and their response on a window of image B (substrate left, film right). Bottom: four of the 16 kernels of the first layer of our U-Net, trained on images A, C and D, and their responses after ReLU.](img/fig_kernels.png){width="100%" fig-alt="Two rows: four hand-made kernels with their responses on an atomic-resolution image, and four learned kernels with their responses"}
 
-$$
-(I \star K)_{m,n} = \sum_{a=-\Delta}^{\Delta}\sum_{b=-\Delta}^{\Delta} K_{a,b}\,I_{m+a,\, n+b}, \qquad \Delta = (k-1)/2
-$$
+::: {.claim}
+A designed kernel answers a question that *we* asked. A learned kernel answers the question that *the loss* asked.
+:::
 
-:::: {.incremental}
-- Only pixels within $\pm\Delta$ of $(m,n)$ contribute → **local**.
-- $k^2$ weights, independent of image size $H \times W$, reused at every $(m,n)$ → **weight sharing**.
-::::
+::: {.notes}
+- Purpose: connect the learned kernels with the filters of Weeks 2 and 5.
+- Top row, from the left. Mean: smooths the noise. Sobel: the derivative from left to right. Laplacian: a spot detector; large where a pixel is brighter than its neighbours. Column template: a Gaussian of 70 pm minus its mean: the matched filter.
+- Bottom row: kernels of the first layer of the trained U-Net. The figure shows four that look different. Read them in the same way: where the kernel is red, a bright pixel raises the output; where it is blue, it lowers it.
+- Compare the responses. Several learned kernels look like a mix of the designed ones: a smoothed derivative, a spot detector. The first layer of a trained CNN almost always learns such local filters: edges, spots, smoothing. This is a robust finding, from the first ImageNet networks onwards [@zeiler2014visualizing].
+- The difference: we chose the designed kernels for a task that we had in mind. The learned kernels are what helps the loss of the U-Net. And there are 16 of them; the next layers combine them.
+- If you are late: skip this slide; the conv demo showed the learned kernels already.
+- The one point to land: the first layer learns the filters that an image-processing expert would design, and it chooses them for the task.
+:::
 
-:::: {.notes}
-- Walk through the indices slowly: (m,n) is the output location; (a,b) runs over the kernel footprint. Students often confuse the kernel index with the image index.
-- $K$ is typically $3\times3$ or $5\times5$. At each output position the formula is a dot product of the kernel with the local patch.
-- Misconception to preempt: "the formula requires flipping the kernel." This is cross-correlation; strict convolution uses (m−a, n−b). Learned kernels make it irrelevant.
-- EM anchor: for a HAADF signal, K could encode "compare centre pixel to neighbours" — exactly what an edge-detector kernel does.
-- Transition: "What do specific kernels detect?"
-::::
+## Checkpoint: convolution {data-station="1"}
 
-## Kernels as feature detectors
+::: {.claim}
+Two minutes, in pairs.
+:::
 
-![Three classic 3×3 kernels. Left: vertical Sobel — responds to left–right intensity changes. Center: horizontal Sobel — responds to top–bottom changes. Right: Laplacian — responds to any local intensity peak or boundary. Numbers are the kernel weights.](img/kernels_as_detectors.png){width="70%"}
+1. Image row $(1, 2, 4, 2, 1)$, kernel $(-1, 0, 1)$, no padding. The output? [→ $(4-1,\;2-2,\;1-4)=(3,\;0,\;-3)$: positive on the rising flank, negative on the falling flank.]{.fragment}
+2. A 5 × 5 kernel on a 100 × 100 image, no padding. Output size, and number of parameters? [→ **96 × 96;** 25 weights + 1 bias = **26**.]{.fragment}
+3. You add a constant 10 to every pixel. What happens to the output of a kernel whose weights sum to 0? [→ **Nothing:** $\sum w_{uv}(x+10)=\sum w_{uv}x$. It ignores the offset.]{.fragment}
+4. Which designed kernel is the matched filter for an atom column? [→ A **Gaussian of the column width** (minus its mean): Weeks 2 and 5.]{.fragment}
 
-:::: {.fragment}
-In a trained CNN, the network discovers these (and more complex) filters **automatically** from labelled examples — no manual kernel design needed.
-::::
+::: {.notes}
+- Procedure: show the cases, give two minutes, then reveal the answers one by one. Ask one pair for each case.
+- Case 1: do it on the board. Position 1: −1·1 + 0·2 + 1·4 = 3. Position 2: −2 + 0 + 2 = 0. Position 3: −4 + 0 + 1 = −3. This is a derivative: it marks the two flanks of the peak.
+- Case 2: 100 − 5 + 1 = 96. The parameter count does not depend on the image.
+- Case 3: important for microscopy. A kernel with zero sum does not see the detector offset. The Sobel and the Laplacian have zero sum; the mean has not. That is one reason why the first layers can be insensitive to offsets. A gain change scales the output; the ReLU threshold then cuts at another level.
+- Case 4: the bridge to Week 2. Matched filtering is optimal for a known signal in white noise.
+- Timing: 2 to 3 minutes.
+:::
 
-:::: {.notes}
-- Name the sign pattern in each kernel. Vertical Sobel: positive on one column, negative on the other → fires at a sign change from left to right. Ask students: "what happens if you flip the sign pattern?" Answer: detects the opposite edge polarity.
-- The one point to land: these hand-set kernels show what convolution can detect. The power of CNNs is that they learn kernels adapted to the specific task — grain boundary detection, atomic column location, pore segmentation.
-- Misconception to preempt: "deep CNNs look like Sobel at every layer." Only the first layer occasionally learns Sobel-like patterns. Deeper layers learn combinations of earlier features that cannot be visualised as simple kernels.
-- EM anchor: the Laplacian kernel fires at atomic columns (bright spots surrounded by dark background) and at defects — naturally suited to HAADF atomic-resolution images.
-- Forward link: the notebook lets students hand-set kernels to detect a chosen grain-boundary type — connect this to the Sobel/Laplacian discussion here.
-- Transition: "Three details control how a convolution layer changes image size: stride, padding, and multiple channels."
-::::
+<!-- ===== Act 2. Layer ===== -->
 
-## Stride, padding, channels: output size and parameter count
+## {.act}
 
-![Stride 1 with same-padding (left): output has the input size. Stride 2 (right): the kernel skips every other position, halving spatial resolution.](img/stride_padding.png){width="55%"}
+::: {.act-kicker}
+Act 2 · Layer
+:::
+::: {.act-question}
+Why share the weights?
+:::
+::: {.xp data-xp="redline" data-focus="2"}
+:::
 
-:::: {.incremental}
-- $H_{out} = \left\lfloor\frac{H + 2p - k}{s}\right\rfloor + 1$: $k=3, p=1, s=1$ keeps $H$ ("same" padding); $s=2$ halves it.
-- Kernel tensor $C_{out}\times C_{in}\times k\times k$ → $C_{out}(C_{in}k^2+1)$ parameters — independent of $H, W$: the same network runs on 256² and 4096² images.
-- EM multichannel inputs: EELS/EDS spectrum images, multi-segment detector stacks.
-::::
+## A convolutional layer is a dense layer with two rules {data-station="2"}
 
-:::: {.notes}
-- Concrete numbers: "64×64 image, k=3, p=1, s=1 — H_out?" (64.) "k=3, p=0, s=2?" (31.)
-- Parameter example: 64 input channels, 128 output channels, 3×3 kernel → 128×(64×9+1) = 73,856 parameters. A dense layer on a 256² image with 128 outputs has 8.4 M — 114× more.
-- After a layer with $C_{out}$ kernels the tensor is $H_{out}\times W_{out}\times C_{out}$ — one feature map per kernel. Beyond layer 1, channels are abstract learned features, not colours.
-- Stride is the main downsampling tool in modern CNNs (ResNet uses stride-2 convolutions at stage transitions).
-- Padding options: zero, reflect (natural for real-space HAADF), circular (periodic signals such as diffraction patterns), replicate.
-- EM anchor: an EELS spectrum image with 1024 energy channels is a 1024-channel input; a conv layer learns spatially localised spectral signatures.
-- Transition: "Now let us make precise why weight sharing is such a powerful inductive bias."
-::::
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Locality:** an output unit looks only at a $k\times k$ window. All other weights are 0.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Weight sharing:** all units of one output map use the same kernel.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Channels:** $C_\text{in}$ input maps, $C_\text{out}$ kernels of size $C_\text{in}\times k\times k$. Parameters: $C_\text{out}(C_\text{in}k^2+1)$.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Output size:** $H_\text{out}=\big\lfloor (H+2p-k)/s\big\rfloor+1$ for padding $p$ and stride $s$.
+:::
+:::
 
-<!-- ===== §3. Weight sharing, equivariance, symmetry ===== -->
+| layer of our patch CNN | input | output | parameters |
+|---|---|---|---|
+| conv 3 × 3, 1 → 8 | 1 × 16 × 16 | 8 × 16 × 16 | 8 (1·9 + 1) = **80** |
+| conv 3 × 3, 8 → 16 (after pooling) | 8 × 8 × 8 | 16 × 8 × 8 | 16 (8·9 + 1) = **1 168** |
+| conv 3 × 3, 16 → 32 (after pooling) | 16 × 4 × 4 | 32 × 4 × 4 | 32 (16·9 + 1) = **4 640** |
 
-## Weight sharing: the key efficiency principle
+::: {.notes}
+- Write the four lines on the board.
+- Step 1: take the dense layer of Week 6 and set to zero every weight that connects an output unit with a pixel outside its window. What is left is a local layer.
+- Step 2: then force all units of one map to use the same weights. What is left is one kernel per output map. These two rules are the inductive bias of a CNN: nearby pixels belong together, and a pattern means the same at every position.
+- Step 3: real images have several channels (colour; or several detectors, HAADF and ABF; or the maps of the layer before). A kernel then spans all input channels: it has C_in × k × k weights. Each output channel has its own kernel and its own bias. This formula is must-know statement 1.
+- Step 4: padding p adds p pixels of zeros at the border; with p = 1 a 3 × 3 kernel keeps the size ("same" padding). Stride s moves the kernel by s pixels; s = 2 halves the size. Count: H = 16, p = 1, k = 3, s = 1 gives 16. With s = 2: floor(15/2) + 1 = 8.
+- The table: our patch CNN for the task of Week 6. Three layers with 80, 1 168 and 4 640 parameters. The last linear layer on 32 numbers has 99. Total 5 987. The dense network of Week 6 had 18 627, of which 16 448 in the first layer.
+- Ask: "How many parameters has the first layer of the dense network for the full image B, and how many the first conv layer?" 16.1 million against 80.
+- The one point to land: a conv layer has few parameters, and their number does not depend on the image size.
+:::
 
-![Dense layer (left): every input node connects to every output node — $n_{in} \times n_{out}$ unique weights. Conv layer (right): the same 3-weight kernel connects each output node to only a local neighborhood of inputs — 3 shared weights total (for the 1-D case shown).](img/weight_sharing.png){width="75%"}
+## Shift in, shift out: equivariance {data-station="2"}
 
-:::: {.notes}
-- Name the numbers. For the 1-D example shown: 8 inputs × 8 outputs = 64 weights in the dense case. 3-weight conv kernel shared across 8 positions = 3 weights. Factor of 21.
-- The one point to land: weight sharing is not just an efficiency trick — it encodes a *physical assumption*. A grain boundary looks the same in the top-left corner and the bottom-right corner of the field of view. The same kernel should detect it in both places.
-- Misconception to preempt: "fewer parameters = weaker model." CNNs are empirically more expressive than dense MLPs at the same parameter count on spatial data, because the inductive bias is well-matched to the signal structure.
-- EM anchor: in HAADF imaging, atomic columns form a repeating pattern across the entire field of view. Learning one column-detector kernel and reusing it everywhere is physically optimal — and exactly what the network does.
-- Transition: "Weight sharing gives us equivariance — let us be precise about what that means."
-::::
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Shift operator:** $(T_a x)_{ij}=x_{i,\,j-a}$, the image moved by $a$ pixels.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Convolution:** $\;f(T_a x)=T_a f(x)$. The output moves with the input: *equivariance*.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Global average** over all positions: $\;g(T_a x)=g(x)$: *invariance*.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Use:** a segmentation needs equivariance (the label moves with the column). A class of a whole patch needs invariance.
+:::
+:::
 
-## Translation equivariance as an inductive bias
+::: {.claim}
+The dense network has neither. A CNN with a *flatten* head has only the first half: equivariant maps, then position-dependent weights again.
+:::
 
-:::: {.incremental}
-- **Translation equivariance:** if the input shifts by $\delta$ pixels, the feature map shifts by $\delta$ pixels — the detector response follows the feature.
-- Formally: $f(T_\delta X) = T_\delta f(X)$ for a spatial shift $T_\delta$.
-- **Translation invariance** (different!): $f(T_\delta X) = f(X)$ — the *prediction* ignores the shift. Built by pooling, striding, global average pooling.
-::::
+::: {.notes}
+- Write the four lines on the board.
+- Step 1: define the shift. T_a moves the image by a pixels to the right.
+- Step 2: insert the shifted image into the convolution formula. The sum runs over the same kernel, only the window has moved. So the output at (i, j) of the shifted image is the output at (i, j − a) of the original. The output map moves by a. This is exact, away from the border. Notebook exercise 4 checks it numerically.
+- Step 3: average a map over all positions: the result does not depend on where the pattern is. A function that does not change under the shift is invariant. Global average pooling makes a CNN invariant, at the end.
+- Step 4: which one do you want? For a segmentation, equivariance: when the column moves, its label must move with it. For a class of the whole patch, invariance: the class does not depend on the position.
+- The claim: there are two ways to put a head on the last maps. Global average pooling (32 numbers) keeps the invariance. Flatten (32 × 4 × 4 = 512 numbers into a linear layer) gives each position its own weight again: the shift symmetry is lost at the last step.
+- A subtle point for discussion: max pooling with a stride of 2 is not exactly equivariant. A shift by one pixel changes which pixels fall into one pooling window. Exact equivariance holds only for shifts by multiples of the total stride. Zhang showed that real CNNs lose a lot of their shift stability by this [@zhang2019shift]. We will see it on our U-Net in Act 4.
+- The one point to land: convolution gives equivariance; pooling over all positions gives invariance.
+:::
 
-:::: {.fragment}
-*Equivariance preserves "where." Invariance discards "where" and keeps only "what."*
-::::
+## Shift, rotate, mirror: the test of Week 6, with a CNN {data-station="2"}
 
-:::: {.notes}
-- Clarify the equivariance vs invariance distinction explicitly. Equivariance is what conv layers give you. Invariance is what you want for image-level classification (does this image contain a precipitate, yes/no). Segmentation tasks need equivariance, not invariance — the output mask must track the position.
-- The one point to land: architecture choice (conv vs pooling) determines whether you preserve or discard positional information. This is a design choice aligned with the task.
-- Misconception to preempt: "data augmentation (random crops, flips) trains invariance." Augmentation helps, but the architectural bias from pooling/striding is what gives the fundamental invariance property.
-- EM anchor: grain boundary segmentation (U-Net, coming soon) needs equivariance. Defect present/absent classification can discard position. Architecture choice should match the task.
-- Transition: "Translations are only one symmetry. What about rotations and mirrors?"
-::::
+::: {.xp data-xp="equi"}
+:::
 
-## Beyond translation: rotations and mirrors in EM
+::: {.notes}
+- Purpose: repeat the experiment of Week 6 on the same test image, now with CNNs.
+- The setting: four models, all trained on images A, C and D, run here in the browser on the 580 labelled candidates of image B. The patches are cut directly from the image after the shift or rotation, as a shifted or rotated scan would record them. The nine patches show what the selected model sees and says.
+- Demo, step 1: the slide opens with a shift of 2 samples, 120 pm. Read the table. Dense network of Week 6: 8.8 %. CNN with flatten: 69.0 %. CNN with global pooling: 95.2 %. Press "reset": 96.0 %, 95.7 %, 97.1 %. All three models are good on the image as recorded; only one survives the shift.
+- Ask: "Why does the flatten network fail, when its layers are convolutions?" Its maps move with the input, but the last layer has one weight per position. It learned "the neighbour column is in cell (2, 3)". After the shift it is in another cell.
+- Demo, step 2: shift back to 0; rotate. At 20°: dense 9.1 %, flatten 29.1 %, pooling 96.7 %. At 45°: pooling 68.6 %. At 90°: 81.6 %. The CNN tolerates small rotations, because its 3 × 3 kernels are small. But it has no rotation symmetry built in.
+- Demo, step 3: show the CNN trained with rotations: 98.6 % at 45°, and above 98 % at every angle. Also at 0°: 99.1 %, better than the plain CNN. The training saw every orientation; the task is not harder for a CNN, the data are richer.
+- Demo, step 4: mirror. Dense 77.8 %, flatten 75.0 %, pooling 97.2 %.
+- The one point to land: translation symmetry is built into a CNN with global pooling; rotation symmetry is not, and must come from the data or from a special architecture.
+- If you are late: do steps 1 and 3.
+:::
 
-![Numerical check with a vertical Sobel kernel $f$. Top: shifting the input and then convolving equals convolving and then shifting (difference exactly zero). Bottom: for a 90° rotation the two orders differ — the kernel only "knows" vertical edges. Generated by `img/make_figures.py`.](img/equivariance_vs_rotation.png){width="88%"}
+## Translation is built in, rotation is not {data-station="2"}
 
-:::: {.notes}
-- Walk the two rows. Row 1: $f(Tx) = Tf(x)$ exactly (circular padding) — this is the equivariance that weight sharing buys. Row 2: $f(Rx) \ne Rf(x)$; the rod that was vertical is now horizontal and the vertical-edge detector is blind to it.
-- The one point to land: a plain CNN is equivariant to *translations only*. It is neither rotation- nor mirror-equivariant, and it is not scale-equivariant either (the scale-sensitivity failure mode later today).
-- EM anchor: crystal grains appear at arbitrary in-plane orientations; a specimen can be loaded rotated; diffraction patterns have point-group symmetry. For all of these the physics says "the answer should rotate with the input" — the architecture does not know that.
-- The notebook reproduces this check in PyTorch (Part 4) and asks whether the isotropic Laplacian kernel is 90°-rotation-equivariant (it is — because the kernel itself is symmetric).
-- Transition: "So how do we get rotation robustness?"
-::::
+![Accuracy on image B (580 candidates) when the test patches are rotated (left) or shifted (right). Red: dense network of Week 6. Amber: CNN + flatten. Green: CNN + global pooling; dashed: the same CNN, averaged over the 8 symmetries of the square at test time. Blue: CNN + global pooling, trained with random rotations, mirrors and shifts.](img/fig_robust.png){width="100%" fig-alt="Accuracy against rotation angle and against shift for five models: the dense network collapses for both, the CNN with global pooling is flat for shifts and falls for rotations beyond 20 degrees, the CNN trained with rotations is flat everywhere"}
 
-## Getting symmetry: three routes
+::: {.claim}
+Three ways to get rotation robustness: *augment* the training data, *average* the prediction over the symmetry group, or *build* an equivariant layer.
+:::
 
-:::: {.incremental}
-- For a group $G$ of transforms: equivariant $f(g\cdot x) = g\cdot f(x)$ (masks, denoised images); invariant $f(g\cdot x) = f(x)$ (phase label).
-- **Route 1 — augmentation:** train on rotated/flipped copies; approximate symmetry is *learned* (Week 8).
-- **Route 2 — test-time augmentation:** average predictions over the 8 rotations/flips of $D_4$ (un-rotate masks first).
-- **Route 3 — build it in:** group-equivariant CNNs share weights across rotations too [@cohen2016group].
-- Rule: **know the symmetry of your task first** — then learn it, average over it, or hard-wire it.
-::::
+::: {.notes}
+- Purpose: the stored curves of the demo, and the three routes to a symmetry that the layer does not have. Must-know statement 3.
+- Right panel, the shift: the dense network falls to 8.8 % at 2 samples. The flatten CNN falls to about 70 %. The pooling CNN stays between 95 and 97 %. The one built-in symmetry works.
+- Left panel, the rotation: the pooling CNN is flat to 20° (96.7 %), then falls: 80.3 % at 30°, 68.6 % at 45°. It recovers to 81.6 % at 90°: the lattice is close to four-fold.
+- Route 1, augmentation (blue): train with random rotations, mirrors and shifts. 98.6 % to 99.8 % at every angle. Cheap, works for any symmetry, but approximate: it holds in the range that the training showed. Week 8.
+- Route 2, test-time averaging (dashed green): run the plain CNN on the 8 rotated and mirrored copies of the patch (multiples of 90°), and average the probabilities. Exact for these 8 operations: the curve is the same at 0° and 90° (96.2 %). Between them it helps up to about 30° (97.6 %), but at 45° it gives 70.0 %: 45° is as far as possible from all 8 copies. It also costs 1 point at 0°: the averaged copies include orientations that the network never saw.
+- Route 3, a group-equivariant CNN [@cohen2016group]: the kernels are rotated copies of each other, so a rotated input gives rotated maps. Exact for the chosen group, by construction. More work to design. We do not use it today.
+- Physics decides which symmetry is allowed. A rotation of an atom column is always allowed. A mirror is not allowed for a chiral structure, or when the scan direction matters (Week 6).
+- A trap that we found while making this lecture: if you rotate the stored 16 × 16 patch by interpolation, every training patch gets a little smoother, and the untouched test patches do not. The CNN learns "smooth means a normal patch": 77 % on the untouched patches, 98 % on patches that were rotated by 5°. Cut the transformed patch from the full image, as we do here. Backup slide.
+- The one point to land: build in the symmetries you can, show the network the others, and test all of them.
+:::
 
-:::: {.notes}
-- Brief version of the MFML symmetry discussion. Keep the group language light — "a set of transforms you can compose and undo".
-- Trade-offs: augmentation is cheap and universal but costs data and capacity; TTA is free at training time but 8× cost at inference; group-equivariant layers give exact symmetry with fewer parameters but more engineering.
-- The one point to land: equivariance is what you want in the *layers*; invariance (if needed at all) is created at the very end, e.g. by global average pooling. Segmentation needs equivariance throughout.
-- Misconception to preempt: "augmentation makes the network invariant." It makes it *approximately* equivariant/invariant on the training distribution — no guarantee on new data.
-- EM anchor: for atomic-resolution images with a 4-fold or 6-fold zone axis, D4/D6 test-time augmentation is a two-line trick that typically cleans up segmentation noise.
-- Forward link: the same symmetry question returns for graphs (permutation invariance) in Week 10 and for atomic environments (rotation-invariant descriptors) from Week 5.
-- Transition: "Choosing an architecture is choosing which symmetries and assumptions to bake in — that is the inductive bias."
-::::
+## Checkpoint: the layer {data-station="2"}
 
-## Inductive bias: encoding what you know
+::: {.claim}
+Two minutes, in pairs.
+:::
 
-:::: {.incremental}
-- An **inductive bias** is an assumption baked into the architecture that makes certain functions easy to learn.
-- **MLP (Week 6):** no structure — every function of all inputs equally easy; needs the most data.
-- **CNN (today):** grid + locality + translation weight sharing.
-- **GNN / transformer (Week 10):** graph + permutation symmetry; a transformer is a fully connected graph with learned (attention) edges.
-- Strong, *correct* bias helps with small datasets by ruling out physically unreasonable solutions; a *wrong* bias caps performance.
-::::
+1. Conv layer, 16 input channels, 32 output channels, 3 × 3. Parameters? [→ $32\,(16\cdot9+1)=$ **4 640**.]{.fragment}
+2. Input 64 × 64, kernel 3 × 3, padding 1, stride 2. Output size? [→ $\lfloor(64+2-3)/2\rfloor+1=$ **32 × 32**.]{.fragment}
+3. Is a 3 × 3 conv layer with ReLU equivariant to a shift? To a rotation by 90°? [→ **Shift: yes** (away from the border). **Rotation: no,** unless every kernel is symmetric under the rotation.]{.fragment}
+4. You need the class of a whole micrograph (for example "contains a defect"). Flatten or global pooling? [→ **Global pooling:** the class must not depend on where the defect is.]{.fragment}
+5. Your network must count columns of one class in an image. Equivariant or invariant? [→ The **count** is invariant; a count from a per-pixel map (equivariant) plus a sum is a good design.]{.fragment}
 
-:::: {.notes}
-- This is the course arc slide: MLP (no structure) → CNN (grid, translation) → GNN (graph, permutation) → transformer (set / fully connected graph). Week 10 closes the loop with "a CNN is a GNN on a grid graph".
-- Connect to Week 6's practical rule: dense nets need lots of data. CNNs work with far fewer labelled images because the spatial bias is well matched to the signal.
-- The one point to land: choosing an architecture is choosing a prior over functions. CNNs are a strong prior for images; Gaussian processes (Week 11) are a strong prior for smooth functions.
-- EM anchor: with 50 labelled HAADF images, a CNN with the right architecture generalises; a dense MLP overfits catastrophically.
-- Transition: "Now pooling."
-::::
+::: {.notes}
+- Procedure: show the cases, give two minutes, reveal one by one.
+- Case 1: the formula of must-know statement 1. It is the third layer of our patch CNN.
+- Case 2: the stride halves the size. A pooling layer does the same.
+- Case 3: a rotation by 90° maps the 3 × 3 grid onto itself, but a general kernel is not the same after the rotation. A Sobel kernel becomes the other Sobel kernel. Exception: kernels with the full symmetry of the square, such as the mean or the Laplacian.
+- Case 4: the bridge to image classification. All modern classification CNNs end with global average pooling.
+- Case 5: a design question with no single answer. The equivariant map plus a sum gives the invariant count, and you can check every detection.
+- Timing: 3 minutes. If you are late, do cases 1, 3 and 4.
+:::
 
-<!-- ===== §4. Pooling, receptive field, hierarchy ===== -->
+<!-- ===== Act 3. Depth ===== -->
 
-## Pooling and the Conv–Pool block
+## {.act}
 
-:::: {.columns}
-:::: {.column width="35%"}
-![2×2 max-pooling: keep the maximum of each non-overlapping 2×2 region; resolution halves, channel count unchanged.](img/pooling.svg){width="100%"}
-::::
-:::: {.column width="65%"}
-:::: {.incremental}
-- **Max pool:** "did the feature appear here?" **Average pool:** "how strongly on average?" No learned parameters.
-- 2×2 pool halves $H$ and $W$ → approximate invariance to small shifts, faster receptive-field growth.
-- Standard block: **Conv → ReLU → MaxPool**, channels doubling per stage: 256² input → 16² × 512 after 4 blocks.
-- **Global average pooling** at the end → translation-invariant image-level prediction.
-::::
-::::
-::::
+::: {.act-kicker}
+Act 3 · Depth
+:::
+::: {.act-question}
+How does a network see more than 3 × 3 pixels?
+:::
+::: {.xp data-xp="redline" data-focus="3"}
+:::
 
-:::: {.notes}
-- Narrate the 2×2 max-pool: take the top-left 2×2 block, keep the largest value, put it at (0,0) of the output; repeat.
-- The one point to land: pooling gives approximate translation invariance within a window — a precipitate shifted 1 pixel stays in the same window and gives the same pooled output.
-- Spatial–channel trade-off: 128² × 64 → 64² × 128 → 32² × 256 → 16² × 512. Fine for classification; for segmentation the U-Net decoder must restore the discarded detail — that is what skip connections do.
-- Misconception to preempt: "average pooling is always worse." It is better when you care about the average level (how much of this phase is here), not just presence.
-- EM anchor: max-pool makes an atomic-column detector robust to 1-pixel drift between scans.
-- Transition: "A worked example."
-::::
+## Receptive field: how much of the image does one unit see? {data-station="3"}
 
-## Max pooling: a worked example
+::: {.xp data-xp="rf"}
+:::
 
-:::: {.columns}
-:::: {.column width="50%"}
-**Input feature map (4×4):**
+::: {.notes}
+- Purpose: the students build architectures and read off how far a unit can see, against a physical length: the distance to the next column.
+- The setting: a window of image B around one substrate column. The red square is the receptive field of one unit of the last layer: the input pixels that can change its value. The dashed circle has a radius of 0.38 nm, the distance to the nearest columns.
+- Demo, step 1: preset "1 conv": 3 pixels, 60 pm. The unit sees a part of one column. It cannot know whether there is a neighbour.
+- Demo, step 2: add 3 × 3 layers one by one. Each adds 2 pixels. To reach the neighbours (39 pixels across) we need 19 layers.
+- Demo, step 3: add a pooling layer, then more convolutions. After the pooling each 3 × 3 layer adds 4 pixels; after a second pooling, 8 pixels. The rule: r_out = r_in + (k − 1) · jump; a pooling doubles the jump. This is must-know statement 4.
+- Demo, step 4: preset "our U-Net": 44 pixels, 0.88 nm. Each output pixel sees its column and the nearest neighbours. That is enough to separate the substrate from the film by their neighbours, as `d1` and `psi4` did in Week 5.
+- Demo, step 5: switch on "what the trained U-Net uses": the mean gradient saliency of the trained U-Net. 86 % of it lies within 200 pm of the pixel. The theoretical field is a maximum; the effective field is smaller and weighted to the centre [@luo2016effective].
+- The readout: n layers of 3 × 3 with 16 channels against one large kernel with the same field. Stacks of small kernels have fewer weights and more non-linearities.
+- The one point to land: depth and pooling make the field grow; the field must cover the context that the decision needs.
+:::
 
-$$
-\begin{pmatrix}
-1 & 3 & 2 & 4 \\
-5 & 6 & 7 & 8 \\
-3 & 2 & 1 & 0 \\
-1 & 2 & 3 & 4
-\end{pmatrix}
-$$
-::::
-:::: {.column width="50%"}
-**After 2×2 max-pool (stride 2):**
-
-$$
-\begin{pmatrix}
-6 & 8 \\
-3 & 4
-\end{pmatrix}
-$$
-
-Top-left 2×2 block: $\max(1,3,5,6)=6$.
-Top-right: $\max(2,4,7,8)=8$.
-::::
-::::
-
-:::: {.fragment}
-- Output size: $2\times2$ from $4\times4$ — spatial dimensions halved.
-- No learned parameters — purely a max operation.
-- **Approximate invariance:** if the 6 moved to the adjacent cell (still in the same 2×2 window), the output is unchanged.
-::::
-
-:::: {.notes}
-- Walk through the four quadrants. Top-left: max(1,3,5,6)=6. Top-right: max(2,4,7,8)=8. Bottom-left: max(3,2,1,2)=3. Bottom-right: max(1,0,3,4)=4.
-- The one point to land: the maximum preserves "was this feature strongly present anywhere in this window?" — appropriate for feature detection where exact position within the 2×2 window does not matter.
-- Misconception to preempt: "average pooling is always worse." Average pooling is better when you care about the average activation level (e.g. how much of this phase is in this region), not just whether the feature appeared.
-- EM anchor: in an atomic-column detector, you want max-pool to be robust to 1-pixel drift of the column within the window. Average-pool would dilute a single bright-column response with its dark background neighbours.
-- Transition: "Pooling and strided convolutions make the receptive field grow quickly with depth."
-::::
-
-## Receptive fields: how much context does one neuron see?
-
-![Receptive field of a single output neuron grows with depth. One 3×3 conv layer: 3×3 input region. Two stacked layers: 5×5 region. Three layers: 7×7 region. Red star marks the output neuron; blue region is its receptive field in the input image.](img/receptive_field_growth.png){width="75%"}
-
-:::: {.notes}
-- Walk through the three panels. First panel: the output neuron (red star) is determined by a 3×3 patch. Second panel: each neuron in layer 2 was itself determined by a 3×3 patch of layer 1, which was a 3×3 patch of the input — giving a 5×5 input receptive field. Third: 7×7.
-- The one point to land: depth is how CNNs grow context without expensive large kernels. Three stacked 3×3 layers (3×9=27 params/channel) beat one 7×7 layer (49 params/channel) because there are two extra nonlinearities between them.
-- Misconception to preempt: "larger kernels always see more." Two stacked 3×3 layers give the **same** 5×5 theoretical receptive field as one 5×5 layer — but with fewer parameters and an extra nonlinearity between them, making the representation strictly more expressive. The benefit is not a larger RF; it is parameter efficiency plus added depth.
-- EM anchor: detecting a dislocation requires seeing context beyond one pixel. A grain triple junction requires seeing ~10–20 nm of context. Pooling rapidly grows the receptive field — by layer 4, one neuron can see a quarter of the image.
-- Transition: "Growing receptive fields naturally lead to hierarchical features."
-::::
-
-## Feature hierarchy: edges → motifs → structures → properties
-
-![Feature hierarchy on a synthetic grain microstructure. Input (left): two-grain image with boundaries. Layer 1 (centre-left): Laplacian-like edge features highlight all boundaries. Layer 2 (centre-right): neighbourhood-level grain-boundary motifs. Layer 3+ (right): coarse phase/grain-region labels.](img/feature_hierarchy.png){width="90%"}
-
-:::: {.notes}
-- Walk through the four panels in order. Point out that each stage is more abstract and coarser in resolution.
-- The one point to land: this hierarchy is why CNNs are a natural fit for materials images. Microscopy features ARE hierarchical — atoms form columns, columns form grains, grains form microstructures, microstructures encode properties.
-- Misconception to preempt: "feature maps are always interpretable." Only Layer 1 features are reliably interpretable as edge/orientation detectors. Deeper features are abstract combinations with no simple physical label.
-- EM anchor: in HAADF imaging: Layer 1 detects atomic columns. Layer 2 detects local lattice periodicity (grain interior) vs disorder (boundary). Layer 3 detects grain, phase, or defect-cluster regions. Layer 4+ enables phase classification.
-- Forward link: Grad-CAM (later today) reads out exactly these deep, coarse feature maps to show which region drove a decision.
-- Mid-lecture checkpoint: "which design choice explains the huge parameter reduction?" (weight sharing) "which explains how a network knows a whole grain is one phase?" (depth + pooling).
-- Transition: "Let us now look at the major CNN architectures and what each added."
-::::
-
-<!-- ===== §5. CNN architectures ===== -->
-
-## CNN architectures in one breath: the arc from 1998 to 2015
-
-![Timeline from LeNet (1998) to AlexNet (2012) to ResNet (2015); VGG (2014) sits between AlexNet and ResNet. Each box states the year, approximate parameter count, depth, and key innovation. Read left to right as increasing depth, scale, and capability.](img/architecture_timeline.png){width="90%"}
-
-:::: {.notes}
-- Read the three boxes together as a story: "LeCun proved learned features beat hand-crafted features for digit recognition. The field then stalled for 14 years while GPUs and datasets grew. AlexNet in 2012 shocked the computer vision community with a 10-percentage-point lead on ImageNet. Then researchers tried to go deeper and hit the vanishing-gradient wall, which ResNet in 2015 solved with skip connections — enabling networks 20× deeper than AlexNet."
-- The one point to land: each innovation solved a specific failure mode. LeNet → learning beats hand-craft. AlexNet → scale + ReLU + dropout. ResNet → depth without vanishing gradients.
-- Misconception to preempt: "you need to know these architectures by name for the exam." What matters is the progression: what failed, what was added, why. The architecture names are labels for the innovations.
-- Transition: "LeNet and AlexNet in one slide: the template and the revolution."
-::::
-
-## LeNet and AlexNet: the template and the revolution
+## Pooling: keep the largest, halve the size {data-station="3"}
 
 :::: {.columns}
-:::: {.column width="50%"}
-**LeNet-5** [@lecun1998lenet]
-
-- Conv → Act → Pool → Conv → Act → Pool → Flatten → FC → FC → Output
-- ~60,000 parameters; learned features beat hand-crafted ones (SIFT, HOG)
-- Still the template for small micrograph classifiers
-::::
-:::: {.column width="50%"}
-**AlexNet** [@krizhevsky2012alexnet]
-
-- Won ImageNet 2012 by ~10 percentage points
-- **ReLU**, **dropout**, **GPU training**, ~60 M parameters
-- Opened the deep-learning era
-::::
+::: {.column width="52%"}
+![2 × 2 max pooling on a real 8 × 8 map of layer 2 of the patch CNN (one film patch of image B). The kept cells are framed.](img/fig_pool.png){width="100%" fig-alt="An eight by eight grid of numbers and the four by four grid of the maxima of each two by two block"}
+:::
+::: {.column width="48%"}
+- **max pooling 2 × 2, stride 2:** keep the maximum of each block; no parameters
+- size halves, channels stay
+- small shifts *inside* a block do not change the output: local invariance
+- the jump doubles: every later layer sees twice as far
+- **global average pooling:** the mean of a whole map; one number per channel
+:::
 ::::
 
-:::: {.notes}
-- A CNN classifying steel microstructures (martensitic vs ferritic) often follows the LeNet template: two or three conv-pool blocks, then a dense head.
-- ReLU (Week 6): gradient 1 for z > 0, so it does not vanish through many layers. Dropout: randomly zero neurons during training → no co-adaptation.
-- AlexNet's margin converted computer vision from hand-crafted features to deep learning; materials science followed about 5 years later.
-- Transition: "The next step was not a new trick but a design discipline: blocks."
-::::
-
-## VGG: deep networks from repeated blocks [@simonyan2015vgg]
-
-:::: {.columns}
-:::: {.column width="42%"}
-![From AlexNet (left) to VGG (right): irregular layers are replaced by repeated blocks of 3×3 convolutions followed by 2×2 max-pooling. Figure: d2l.ai (CC BY-SA 4.0).](img/vgg.svg){width="100%" style="background: white"}
-::::
-:::: {.column width="58%"}
-:::: {.incremental}
-- **VGG block:** $n\times$ (3×3 conv, pad 1, ReLU) → 2×2 max-pool; channels 64 → 128 → 256 → 512.
-- **Why 3×3?** Each stacked 3×3 adds 2 pixels of receptive field: three give 7×7 with $27C^2$ instead of $49C^2$ weights and **two extra non-linearities**.
-- **Design lesson:** think in *blocks*, not layers.
-::::
-::::
-::::
-
-:::: {.notes}
-- The one point to land: VGG turned CNN design into a modular recipe — a network is a short program: `for c in (64,128,256,512): block(c)`. Every modern architecture (ResNet, U-Net) is a stack of repeated blocks.
-- Ask: "How many weights does a 7×7 conv with C in/out channels have vs three 3×3?" 49C² vs 27C² — and the stack is *more* expressive.
-- VGG-16 ≈ 138 M parameters (most in the dense head) — accurate but heavy; still a common "perceptual" feature extractor.
-- Misconception to preempt: "VGG is obsolete, so irrelevant." Its block design and the encoder half of the original U-Net are VGG-style.
-- Transition: "So just stack more VGG blocks? That is where things break."
-::::
-
-## ResNet: skip connections make depth trainable [@he2016resnet]
-
-:::: {.columns}
-:::: {.column width="38%"}
-![ResNet residual block: the main path learns F(x); the skip connection adds x to the output.](img/resnet_skip.png){width="100%"}
-::::
-:::: {.column width="62%"}
-:::: {.incremental}
-- **Degradation:** plain stacks of 20 → 56 layers reach *worse training* error — not overfitting, an optimisation problem.
-- **Residual block:** $\mathbf{y} = F(\mathbf{x}) + \mathbf{x}$ — learn only a correction to the identity.
-- Gradient $\partial\mathbf{y}/\partial\mathbf{x} = \mathbf{I} + \partial F/\partial\mathbf{x}$: an unattenuated path through every block.
-- Block: conv–**BN**–ReLU–conv–**BN**, add, ReLU.
-- Skips today: **additive** (ResNet: optimisation) vs **concatenating** (U-Net: localisation).
-::::
-::::
-::::
-
-:::: {.notes}
-- Degradation: He et al. showed that with BatchNorm the gradients are fine, yet the deeper plain net trains worse. Thought experiment: a deeper net could copy the shallow one and set the extra layers to identity — SGD does not find that. Idea: make identity the default.
-- Connect to Week 6: through 20 sigmoid layers the gradient shrinks by 0.25^20 ≈ 10^-12. ReLU fixed moderate depth; the skip provides a gradient highway for arbitrary depth.
-- BatchNorm recap (Week 6) [@ioffe2015batchnorm]: in CNNs the statistics are per channel over batch × H × W; running averages at inference — remember `model.eval()`.
-- If shapes change (stride 2, more channels) the skip uses a 1×1 conv. ResNet-18/34/50 = 4 stages, global average pooling + one linear layer (ResNet-18 ≈ 11 M params vs VGG-16 ≈ 138 M). Backup slide has the details.
-- Misconception to preempt: "ResNet and U-Net skips are the same thing." ResNet adds $x$ to help optimisation; U-Net concatenates encoder features to recover *where*.
-- EM anchor: "U-Net with ResNet-34 encoder, ImageNet-pretrained" — students can now parse that sentence (the "pretrained" part is Week 8).
-- Transition: "Classification networks produce one label per image. For EM segmentation we need one label per pixel — that is U-Net."
-::::
-
-<!-- ===== §6. U-Net segmentation ===== -->
-
-## U-Net: encoder–decoder for segmentation [@ronneberger2015unet]
-
-![U-Net architecture. Left column (blue): encoder — successive Conv+Pool blocks extract features while halving spatial resolution and doubling channel count. Right column (red): decoder — successive upsample+Conv blocks restore spatial resolution. Yellow dashed arrows: skip connections concatenate encoder features into corresponding decoder levels.](img/unet_architecture.png){width="78%"}
-
-:::: {.notes}
-- Walk through the architecture from top-left to top-right. "Encoder (blue): each block halves the spatial size and doubles channels — building rich abstract features. Bottleneck (purple): smallest spatial resolution, maximum context. Decoder (red): each block upsamples by 2 and uses a skip connection to bring back fine spatial detail from the corresponding encoder level. Output: same spatial resolution as input, one label per pixel."
-- The one point to land: the key innovation is the skip connection that bypasses the bottleneck. Without it, the decoder has to reconstruct fine spatial detail entirely from the compressed bottleneck representation — which is too abstract and loses boundary precision.
-- Misconception to preempt: "U-Net is only for medical images." The original paper used biomedical images, but U-Net is now the standard segmentation architecture for any spatially structured prediction — including phase segmentation in TEM and grain tracing in SEM.
-- EM anchor: the spatial resolution of the output mask (same as input) is critical for measuring grain sizes, locating precipitates, and computing phase fractions. Classification-only CNNs cannot provide this.
-- Transition: "Let me break down the two paths."
-::::
-
-## U-Net: encoder, decoder, per-pixel output
-
-:::: {.columns}
-:::: {.column width="50%"}
-**Encoder** (context)
-
-- (Conv×2 → ReLU → MaxPool) × 4
-- spatial halves, channels double
-::::
-:::: {.column width="50%"}
-**Decoder** (resolution)
-
-- (Upsample → **concatenate skip** → Conv×2) × 4
-- final 1×1 conv → $K\times H\times W$ class scores
-::::
-::::
-
-:::: {.incremental}
-- Mask = $\arg\max$ over $K$ channels; loss = **per-pixel cross-entropy** (often + Dice), same backprop + Adam.
-- Without skips, boundary positions are lost in the bottleneck → blurry masks.
-::::
-
-:::: {.notes}
-- Upsampling: bilinear or transposed convolution. Why concatenation, not addition: keep both the fine-detail encoder information (position, texture) and the semantic decoder information.
-- Loss written out: for binary segmentation, BCE between predicted probability and label at each pixel (m,n), averaged over all pixels in the minibatch. U-Net uses exactly the training machinery from Week 6; only the output head and the loss change.
-- The one point to land: in segmentation "where?" matters as much as "what?" — skip connections preserve "where."
-- Misconception to preempt: "U-Net needs huge training sets." Ronneberger et al. designed it for ~30 labelled images — ideal for EM.
-- EM anchor: 4D-STEM phase mapping — input a virtual bright-field image, output phase A / phase B / boundary per pixel.
-- Transition: "How do we measure whether a mask is good?"
-::::
-
-## Segmentation metrics: IoU and Dice, not accuracy
-
-![Left: IoU and Dice compare predicted and true foreground sets and ignore true-negative background. Right: on our synthetic particle images (9% foreground) predicting *nothing* already scores 0.91 pixel accuracy; a smoothed Otsu threshold also scores 0.91 but IoU 0.48; the tiny U-Net from the notebook reaches IoU 0.84. Generated by `img/make_figures.py`.](img/iou_dice_imbalance.png){width="88%"}
-
-:::: {.notes}
-- Formulas: IoU (Jaccard) $= |A\cap B|/|A\cup B|$, Dice (F1) $= 2|A\cap B|/(|A|+|B|) = 2\,\mathrm{IoU}/(1+\mathrm{IoU})$. Dice is always ≥ IoU; they rank models identically on a single image but not always on averages.
-- The one point to land: pixel accuracy counts the huge, easy background. The all-background "model" and Otsu have *the same* accuracy (0.91) but completely different usefulness.
-- Reporting rules: per-class IoU (mean IoU over classes for multi-phase maps); say whether you average per image or pool all pixels; for thin structures (boundaries, cracks) consider a boundary-tolerant metric.
-- Connect to Week 4 metrics and ML-PC unit 3: same idea as precision/recall under imbalance. Dice *is* the F1 score on pixels.
-- Transition: "If the metric must ignore the background, the loss should too."
-::::
-
-## Class imbalance: losses that keep the minority visible
-
-:::: {.incremental}
-- Pixel-wise BCE is an *average* over pixels: with 9% particles, the minority class carries 9% of the loss weight.
-- **Weighted BCE** (`pos_weight` $=(1-f)/f$); **focal loss** [@lin2017focal] down-weights easy pixels.
-- **Soft Dice loss** [@milletari2016vnet], with $p_i=\sigma(z_i)$:
-  $$\mathcal{L}_\text{Dice} = 1-\frac{2\sum_i p_i y_i+\epsilon}{\sum_i p_i+\sum_i y_i+\epsilon}$$
-  normalised by the foreground size → "predict nothing" costs ≈ 1.
-- **BCE + Dice** is the default. Notebook: BCE alone collapsed to "all background" (IoU 0.00); BCE + Dice reached IoU 0.84.
-::::
-
-:::: {.notes}
-- Walk the Dice formula: numerator = soft overlap, denominator = soft sizes. It is a ratio, so it cannot be dominated by the background.
-- The one point to land: the loss encodes what you care about. If you care about the rare class, the loss must say so — metric and loss should be aligned.
-- The notebook numbers are real (SEED=7, tiny U-Net, CPU): with plain BCE the network found the trivial minimum first; with BCE + Dice the same network, data and optimiser gave IoU 0.84. With longer training BCE would eventually catch up — but the trap is real on budget.
-- Also sample-level imbalance: crop training tiles around rare objects (oversampling) — but only within the training split.
-- Misconception to preempt: "Dice alone is best." Pure Dice has noisy gradients for images with little or no foreground; BCE + Dice is the robust default.
-- Transition: "What does that tiny U-Net actually produce?"
-::::
-
-## A tiny U-Net on synthetic particles (the notebook)
-
-![Tiny U-Net (2 levels, 8–16–32 channels, BatchNorm, 29.6 k parameters) trained for 15 epochs on 256 synthetic 48×48 images of bright particles on a textured, unevenly lit support with shot noise. Rows: median, good, and worst test image. The worst case misses a low-contrast particle entirely. Generated by `img/make_figures.py` (same code and seeds as the notebook).](img/unet_tiny_results.png){width="46%"}
-
-:::: {.notes}
-- Numbers (test set from a different generator seed = different "session"): IoU 0.84, Dice 0.91, pixel accuracy 0.98; smoothed Otsu IoU 0.48. Trains in well under a minute on one CPU thread.
-- The one point to land: even a 30 k-parameter U-Net beats the classical threshold by a wide margin, because it learns to ignore the illumination gradient and the support texture.
-- Look at the worst image (bottom row): the faint particle is invisible to the model. Always inspect the tail of the per-image IoU distribution, not only the mean.
-- Ablation in the notebook: removing the skip connections did *not* hurt here (IoU ≈ 0.84 either way) — the particles are compact blobs and the bottleneck is still 12×12. Skips pay off for thin boundaries and deep U-Nets. Ablations are task-dependent.
-- Transition: "Before the literature case studies — how do you validate a segmenter honestly?"
-::::
-
-## Honest validation for segmentation
-
-:::: {.incremental}
-- **Tile leakage:** cutting one large micrograph into overlapping 256² tiles and splitting the *tiles* randomly puts neighbouring pixels in train and test → inflated IoU. Split by **micrograph, specimen or session** (`GroupKFold`, Week 4).
-- **Label ceiling:** measure IoU *between two annotators* on a subset; a model cannot meaningfully beat that ceiling.
-- **Report per class and per image:** mean IoU hides that one rare phase (or the faint particles) is never found.
-- **Downstream quantity:** check the number you actually need — particle size distribution, phase fraction, grain count — not just IoU.
-::::
-
-:::: {.notes}
-- Tile leakage is the segmentation-specific version of the Week 4 leakage story and it is extremely common in published EM work.
-- Annotator ceiling: ML-PC unit 3 recommends computing Dice/IoU between annotators. Roberts et al. (next slide) report their model at roughly inter-annotator level — beyond that, more capacity buys nothing.
-- Downstream: a U-Net with IoU 0.85 can still bias a size distribution if it systematically erodes boundaries by one pixel; for small particles that is a large relative error.
-- Transition: "A published EM case study where exactly this ceiling shows up."
-::::
-
-## EM case study: defects in irradiated steel [@roberts2019stemdefects]
-
-![DefectSegNet predictions on STEM (DCI) images of irradiated steel: input, ground truth, prediction and comparison for precipitates and voids. From @roberts2019stemdefects (Sci. Rep., CC BY 4.0).](img/roberts2019stemdefects_p7_1.jpeg){width="62%"}
-
-:::: {.fragment}
-- U-Net-type encoder–decoder with dense skip connections; per-pixel labels for dislocation loops, precipitates and voids.
-- Reaches roughly **inter-annotator** agreement — beyond that point more model capacity buys nothing; better labels do.
-::::
-
-:::: {.notes}
-- Real-world urgency: post-irradiation reactor steels; very few people can label voids and loops at expert level. The CNN matches them after training on a modest number of labelled images.
-- Read the figure: four columns = input / human label / CNN / comparison. Most disagreement sits at object boundaries — where humans disagree too.
-- The one point to land: the annotator floor is the practical ceiling. This connects to the "label ceiling" bullet on the validation slide.
-- Material from ML-PC unit 4 (case 6).
-- The Au nanoparticle phase-map case study is on a backup slide.
-- Labelling cost: a U-Net from scratch on EM data typically needs 50–200 annotated images; transfer/self-supervised pretraining (Week 8) can cut this to 20–50. A compact 4-level U-Net (32→256 channels) has ~7.8 M parameters, the original ~30 M.
-- Transition: "The second case: no human labels at all."
-::::
-
-## EM case study: grain boundaries from synthetic Voronoi labels
-
-:::: {.columns}
-:::: {.column width="50%"}
-![Training: synthetic Voronoi grain image, free ground-truth labels, U-Net predicted boundaries.](img/grain_boundary_segmentation.png){width="100%"}
-::::
-:::: {.column width="50%"}
-![Application: the network trained only on synthetic Voronoi images segments grain boundaries in a real SEM polycrystal image.](img/sem_segmentation.png){width="100%"}
-::::
-::::
-
-- Voronoi tessellations give perfect labels for free; the boundary topology ("dark strip between two regions") transfers to real SEM images.
-
-:::: {.notes}
-- Generating 10,000 Voronoi images takes minutes; labelling 10,000 real SEM grain images takes months.
-- Caveat: for grain boundaries the topological prior is strong; for subtle features (specific lattice defects, chemical contrast) domain adaptation or real labels may still be needed.
-- EM anchor: grain-size distributions → Hall–Petch — a closed-loop materials data-science pipeline.
-- Forward link: Week 8 covers systematic sim-to-real strategies (augmentation, domain randomisation, transfer).
-- Transition: "Segmenters at annotator level, even from free labels — can we trust *why* they decide?"
-::::
-
-<!-- ===== §7. Explainability for CNNs ===== -->
-
-## Why explain a CNN in EM?
-
-:::: {.incremental}
-- A segmenter or classifier with 0.99 test accuracy can still be **right for the wrong reason** — "shortcut learning" [@geirhos2020shortcut].
-- EM shortcuts: scan-start/detector-edge artefacts, session contrast, scale bars, beam damage tied to one specimen.
-- **Local explanation question:** *which input pixels drove this particular prediction?*
-- Their job is **diagnosis** (find shortcuts, understand failures, decide what data to add) — not proof that a model is physically correct.
-::::
-
-:::: {.notes}
-- Explainability thread: Week 4 read coefficients, Week 5 did permutation importance and SHAP on descriptors. For images there are no named features — the "features" are pixels, so explanations become maps.
-- The one point to land: accuracy on a test set from the same sessions cannot detect a shortcut, because the shortcut is also present in the test set. You need either a shifted test set or an explanation.
-- EM anchor: a real case pattern — all defective specimens were imaged on one day with a slightly different detector setting; the model learns the setting.
-- Transition: "Three workhorse answers for CNNs."
-::::
-
-## Three local explanations: saliency, Grad-CAM, occlusion
-
-:::: {.incremental}
-- **Gradient saliency** [@simonyan2014saliency]: $S_i = |\partial z_c/\partial x_i|$ — one backward pass w.r.t. the *input*; pixel-level, noisy; sensitivity, not contribution.
-- **Grad-CAM** [@selvaraju2017gradcam]: weight the last-conv feature maps by their mean gradient, $L^c = \mathrm{ReLU}\big(\sum_k \alpha_k^c A^k\big)$, $\alpha_k^c = \frac{1}{Z}\sum_{i,j}\partial z_c/\partial A^k_{ij}$ — coarse, smooth regions.
-- **Occlusion** [@zeiler2014visualizing]: slide a grey patch, record the drop $p_c(\mathbf{x}) - p_c(\mathbf{x}_\text{occ})$ — model-agnostic, forward passes only.
-- For segmentation: backpropagate from a *set* of output pixels (e.g. all false positives).
-::::
-
-:::: {.notes}
-- Saliency implementation: `x.requires_grad_(True); model(x)[0, c].backward(); S = x.grad.abs()` — backprop from Week 6, but w.r.t. the input instead of the weights. No modification of the trained model. Picture: the model is a surface over pixel space; saliency is the local slope. Exam-level: a high value means the prediction is locally *sensitive* to that pixel — not "this pixel caused the prediction".
-- Grad-CAM: the formula is reference, not a derivation to memorise. Resolution = last conv layer (e.g. 8×8, upsampled); class-specific; works for any conv backbone. Connects to the feature-hierarchy slide: the last conv layer holds the most abstract features. Exam question: "how does Grad-CAM differ from input-gradient saliency?" — coarse, smooth, semantically meaningful vs fine and noisy.
-- Occlusion: measures a *global* effect (remove a region) instead of a local slope → often crisper. Cost: one forward pass per patch position (notebook: 4×4 patches on 32×32 = 64 passes; a 1024² micrograph with 16² patches = 4096 — use strides and batches). Resolution = patch size. The fill value matters: black in a HAADF image *adds* a "dark hole"; use the mean or a local blur, and report it.
-- Transition: "Now put all three to work on the shortcut problem."
-::::
-
-## Shortcut learning: same accuracy, different physics
-
-![Defect classifiers (class 1 = faint bright disk). The *shortcut* model was trained on images in which every defect image also had a dark 6×6 corner (a scan-start/detector-shadow artefact); the *clean* model on the same images without it. Test accuracy with the artefact: 0.94 vs 1.00; deployment accuracy (defects, no artefact): 0.94 vs **0.50**. All three methods put the shortcut model's evidence in the corner. Generated by `img/make_figures.py`.](img/shortcut_xai.png){width="80%"}
-
-:::: {.notes}
-- Numbers (notebook Part 9, 50 class-1 test images): fraction of attribution mass in the corner (3.5% of the pixels) — clean model 0.00 for all three methods; shortcut model 0.30 (gradient), 0.34 (Grad-CAM), 0.76 (occlusion). Gradient mass on the actual defect: clean 0.19, shortcut 0.03.
-- The one point to land: on a test set drawn from the same sessions the shortcut model looks *better* (1.00). Only a shifted test set (0.50 = chance) or an explanation reveals the problem. This is Week 4 leakage in disguise.
-- The three methods agree on *where*, differ in sharpness: occlusion is crispest, Grad-CAM smooth and coarse, gradient saliency noisy.
-- Adapted from the May-2026 explainability week; the artefact is now dark and co-occurs with the real defect, which makes it a genuine spurious correlation.
-- Remedies: remove/crop the artefact, include artefact images in both classes, randomise acquisition across classes — i.e. fix the *data*, the explanation only diagnoses.
-- Transition: "The same idea works for a segmentation network."
-::::
-
-## Explaining a segmentation failure
-
-![Tiny U-Net applied to an out-of-distribution image with a bright scratch and an oversized particle. Scratch segments become false positives (red); the saliency of the summed false-positive logits sits on the scratch itself. Generated by `img/make_figures.py`.](img/unet_failure_saliency.png){width="90%"}
-
-:::: {.notes}
-- OOD image: IoU 0.76, 101 false-positive and 33 false-negative pixels; mean saliency on the scratch ≈ 4× the rest of the image (notebook Part 8).
-- Reading: the U-Net learned "locally bright blob = particle". Within its receptive field a bright line segment looks like an elongated particle. There is no global shape reasoning.
-- The one point to land: the explanation tells you *what data to add* — scratches labelled as background, or scratch-like augmentation (Week 8) — and that this model must not be trusted on scratched specimens as is.
-- Transition: "Before you trust any saliency map, check the method itself."
-::::
-
-## Sanity checks and honest limits of saliency
-
-:::: {.incremental}
-- **Model-randomisation test** [@adebayo2018sanity]: randomise the weights and recompute. If the map barely changes, it shows *image structure*, not what the model learned (notebook: correlation ≈ 0 — passes).
-- **Fragility** [@kindermans2019reliability]: simple input transformations (e.g. a constant shift) can change some attribution maps without changing the prediction.
-- **Sensitivity ≠ causation:** a coherent map can be coherent about the *wrong* feature (the corner).
-- **Use them as hypotheses → test them:** occlude the suspected region, build a shifted test set, retrain without the cue.
-::::
-
-:::: {.notes}
-- Adebayo et al. showed that several popular methods (e.g. guided backprop) produce almost the same maps for trained and random networks — they are edge detectors. Plain gradient saliency passes the test; the notebook's Exercise 3 reproduces this (correlation ≈ 0.01, corner mass drops from 0.28 to 0.03).
-- The EM trap: HAADF images already have strong contrast at atomic columns. A method that just highlights bright pixels will *always* look plausible on HAADF data. Hence the randomisation check before any explanation goes into a paper or miniproject.
-- The one point to land: explanations are diagnostic hypotheses. The decisive evidence is an intervention: occlude, shift, retrain.
-- Forward link: Week 9 (latent-space pitfalls), Week 10 (attention ≠ explanation), Week 11 (uncertainty as a trust gate), Week 13 (the full E1–E6 explainability ladder).
-- Transition: "Back to practical failure modes of CNNs in EM."
-::::
-
-<!-- ===== §8. Practicalities, failure modes, forward link ===== -->
-
-## Failure modes and a practical checklist
-
-:::: {.columns}
-:::: {.column width="45%"}
-**Failure modes**
-
-- **Domain shift:** other microscope, detector, contrast transfer
-- **Beam-damage artefacts** that look like boundaries
-- **Scale:** trained at 0.1 nm/px, applied at 0.5 nm/px
-- **Out-of-distribution** microstructures
-::::
-:::: {.column width="55%"}
-**Checklist**
-
-- Match pixel size between training and inference.
-- `GroupKFold` by specimen/session — not random splits.
-- Look at predicted masks; report per-class IoU/Dice.
-- Start simple; beat a thresholding baseline first.
-- Explain before deploying (+ randomisation check).
-::::
-::::
-
-:::: {.notes}
-- Failure story: a U-Net for Au nanoparticle segmentation applied to Pt nanoparticles — similar contrast, different lattice spacing — over-segmented the Pt particles into multiple Au-sized objects.
-- Domain shift fixes: retrain on the target instrument or domain adaptation (Week 8). Beam damage is a uniquely EM failure mode — the CNN cannot distinguish damage from structure unless trained to.
-- The one point to land: CNNs learn correlations in the training data. Validation on held-out sessions (Week 4) is essential — the shortcut demo is exactly this failure.
-- "Start simple": a 4-level U-Net with 32→256 channels often beats a 50-layer ResNet when N < 200 labelled images. A simple, well-validated model the team can debug beats a complex one with marginally better metrics.
-- Checklist points 2 and 3 echo Week 4 (honest validation) and Week 6 (look at what the model does).
-- Forward link: augmentation, transfer and self-supervised learning (Week 8) are the main strategies against domain shift and scale variation.
-- Transition: "Here is this week's notebook — and where to practise on real data."
-::::
-
-## Self-study notebook
-
-:::: {.columns}
-:::: {.column width="60%"}
-**`notebooks/week07_cnn_segmentation.ipynb`**
-
-1. Hand-set kernels (Sobel, Laplacian, Gaussian) as one conv layer
-2. Equivariance check: shift ✓, rotation ✗
-3. Synthetic particle images with free masks, split by "session"
-4. IoU/Dice and the accuracy trap; Otsu baseline (IoU 0.48)
-5. Tiny U-Net, BCE + soft Dice, CPU: **IoU 0.84, Dice 0.91**
-6. Saliency on an OOD failure (scratch)
-7. Shortcut demo: saliency, Grad-CAM, occlusion; randomisation check
-::::
-:::: {.column width="40%"}
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ECLIPSE-Lab/public_presentations/blob/main/data_science_for_em/notebooks/week07_cnn_segmentation.ipynb)
-
-- Runs end-to-end on a CPU in a few minutes.
-- Exercises: soft-Dice loss, ablations (no skips / no Dice), saliency sanity check.
-- Real data: **MetalDAM** (SEM, AM metal, per-pixel labels) via [Ai4MatLectures](https://github.com/ECLIPSE-Lab/Ai4MatLectures).
-::::
-::::
-
-:::: {.notes}
-- MetalDAM (`from ai4mat.datasets import ...`) is the real-data version of today's notebook: real class imbalance, label noise and contrast variation. Miniproject-sized exercise: U-Net with 3–4 levels (or ResNet encoder) → per-class IoU with a split **by micrograph** (split before tiling into 256² crops) → saliency on the worst class → one augmentation that fixes a failure. Needs a GPU (Colab). Ai4Mat also has HRTEM and NEU-DET surface defects for classification with Grad-CAM.
-- Stress the ablation exercise: plain BCE collapses to "all background" on this imbalanced data — students should see the class-imbalance trap with their own eyes.
-- The notebook numbers quoted on the slides come from the same code and seeds (`img/make_figures.py` reproduces the figures).
-- Transition: "Summary."
-::::
-
-## Summary: the week in six points
-
-:::: {.incremental}
-1. **Convolution = locality + weight sharing**: parameters independent of image size, translation-equivariant feature maps.
-2. **Equivariance vs invariance:** layers are shift-equivariant; invariance comes from pooling/GAP; rotations need augmentation, TTA or group-equivariant layers.
-3. **Depth needs design:** VGG blocks of 3×3 convs; ResNet identity skips + BN make very deep nets trainable.
-4. **U-Net** = encoder (context) + decoder (resolution) + concatenating skips (where) → one label per pixel.
-5. **Evaluate with IoU/Dice**, fight class imbalance in the loss (BCE + Dice, weights), validate by specimen/session.
-6. **Explain before trusting:** saliency, Grad-CAM, occlusion diagnose shortcuts and failures; sanity-check the explanation itself.
-::::
-
-:::: {.notes}
-- Use as the recap to read out loud. Ask students to name, for each point, the slide or notebook cell that demonstrated it.
-- Transition: "The must-know list for the exam."
-::::
+::: {.notes}
+- Purpose: one worked example with real numbers.
+- Read the figure: an 8 × 8 map of layer 2 of the patch CNN for one film patch of image B. Divide it into 2 × 2 blocks. Keep the largest value of each block. The result is 4 × 4.
+- Do one block on the board.
+- Why the maximum? The map says "how much does the image look like the kernel here". The maximum keeps "the pattern is somewhere in this block" and forgets exactly where. That is a small, local invariance to shifts.
+- No parameters: pooling is a fixed operation. Its gradient goes only to the cell that was the maximum.
+- Alternative: a convolution with stride 2. It also halves the size, but it learns its weights. Modern networks often use it instead of pooling.
+- Global average pooling is the extreme case: one block over the whole map. This is the head of our patch CNN.
+- The price of pooling: the exact position is lost. For a classification that is fine. For a segmentation we need the position back: Act 4.
+:::
+
+## One patch through the CNN {data-station="3"}
+
+::: {.xp data-xp="cnn"}
+:::
+
+::: {.notes}
+- Purpose: see the feature maps of a real network, layer by layer, for a candidate that the students choose.
+- The setting: the patch CNN with global pooling, trained on A, C, D. Click a candidate on image B. The pipeline shows the patch, the 8 maps of layer 1 (16 × 16), the 16 maps of layer 2 (8 × 8), the 32 maps of layer 3 (4 × 4), the 32 averages, and the three class probabilities.
+- Demo, step 1: the default is a film column. Look at layer 1: each map is the response of one 3 × 3 kernel. Some maps light up on the columns, some on their flanks. Click a tile to see its kernel.
+- Demo, step 2: follow the size: 16 → 8 → 4, while the channels grow: 1 → 8 → 16 → 32. Fewer positions, more features per position. Each unit of layer 3 sees most of the 0.9 nm patch.
+- Demo, step 3: click a substrate column and a noise maximum of the amorphous layer. Compare the 32 averages: they differ by class. The last linear layer reads the class from these 32 numbers. They are the learned descriptors of this network.
+- Demo, step 4: switch to "flatten". The 32 maps are not averaged; their 512 values go to the linear layer, each with its own weight.
+- The readout: 5 987 parameters, three times fewer than the dense network.
+- The one point to land: a CNN turns a patch into a few learned numbers, one per channel, and a linear layer reads the class from them.
+:::
+
+## Deep stacks of 3 × 3: the VGG idea {data-station="3"}
+
+| | one 7 × 7 conv | three 3 × 3 conv |
+|---|---|---|
+| receptive field | 7 | 3 + 2 + 2 = **7** |
+| weights ($C$ channels in and out) | $49\,C^2$ | $3\cdot 9\,C^2=$ **27 $C^2$** |
+| non-linearities | 1 | **3** |
+
+::: {.claim}
+Same field, 45 % fewer weights, three ReLUs. Since VGG [@simonyan2015vgg] almost every CNN is a stack of *blocks*: (conv 3 × 3, ReLU) × n, then pool.
+:::
+
+::: {.notes}
+- Purpose: the main design rule of modern CNNs, with the count.
+- Read the table. Three stacked 3 × 3 layers see 7 pixels, like one 7 × 7 layer. They need 27 C² weights instead of 49 C². And they have three non-linearities instead of one: the function can be more complex.
+- VGG (Simonyan and Zisserman, 2015) turned this into a recipe: blocks of two or three 3 × 3 convolutions, then a 2 × 2 pooling; double the channels after each pooling: 64, 128, 256, 512. Our patch CNN and our U-Net follow this recipe, at a small scale.
+- The cost of depth: more layers, more steps for the gradient. Week 6 showed that the gradient is a product of one factor per layer. The next slide tests how deep we can go.
+- The one point to land: think in blocks of small kernels.
+:::
+
+## Depth breaks the training; residual connections repair it {data-station="3"}
+
+![A stack of n 3 × 3 convolutions (16 channels, full resolution, global pooling), trained on A, C, D, five random starts each. Red: plain stack. Green: the same stack with residual connections. Left: training loss after 40 epochs (dashed: the loss of "always the largest class"). Right: accuracy on image B.](img/fig_depth.png){width="96%" fig-alt="Training loss and test accuracy against depth: the plain stack with 16 or 32 layers stays at the loss of a constant prediction, the residual stack trains at every depth"}
+
+::: {.claim}
+Plain, 16 layers: *4 of 5* starts never leave the loss 1.04 of a constant answer; 32 layers: 5 of 5. With $\mathbf y=F(\mathbf x)+\mathbf x$: all starts train.
+:::
+
+::: {.notes}
+- Purpose: a real experiment on our data that shows the degradation problem of He and co-workers [@he2016resnet]. Must-know statement 5.
+- The setting: the patch task. A stack of n convolutions, 16 channels, no pooling, global average and a linear layer. Adam, 40 epochs, five random starts for each depth. Same data, same everything; only the depth and the residual connections change.
+- Read the red dots. 4 and 8 layers: all five starts train, training loss about 0.03 to 0.07, accuracy 95 to 99 %. 16 layers: four of five starts stay at a loss of 1.04. That number is the entropy of the class shares: the loss of a network that says "the class frequencies" for every patch. Accuracy 53.6 %: always "substrate". 32 layers: all five starts stay there.
+- The deep plain network is not overfitting: its training loss is high. It does not train at all. The gradient that reaches the first layers is too small; this is the vanishing gradient of Week 6.
+- Green dots: a residual block computes y = ReLU(x + F(x)), with F two convolutions. All 20 residual runs train, also at 32 layers (accuracy 96 to 98 %).
+- Why it works: the derivative of y with respect to x is I + ∂F/∂x. The identity term passes the gradient through every block without a factor. A block that does nothing useful can set F to zero and is then the identity. A deeper network is then at least as good as a shallower one.
+- In practice a residual block also has batch normalisation (backup slide). ResNets reach hundreds of layers.
+- The one point to land: depth needs a path for the gradient; the residual connection gives it.
+:::
+
+## Architectures in one table {data-station="3"}
+
+| network | year | idea | depth | parameters |
+|---|---|---|---|---|
+| LeNet-5 [@lecun1998lenet] | 1998 | conv, pool, conv, pool, dense: the template | 5 | 60 k |
+| AlexNet [@krizhevsky2012alexnet] | 2012 | the same, large, ReLU, dropout, GPU | 8 | 60 M |
+| VGG-16 [@simonyan2015vgg] | 2014 | blocks of 3 × 3 | 16 | 138 M |
+| ResNet-50 [@he2016resnet] | 2015 | residual blocks, batch norm, global pooling | 50 | 25 M |
+| U-Net [@ronneberger2015unet] | 2015 | encoder + decoder + skip connections: a label per pixel | 23 | 31 M |
+| **our patch CNN / U-Net** | today | VGG blocks, small | 4 / 11 | **6 k / 117 k** |
+
+::: {.notes}
+- Purpose: names that the students will meet in papers, with the one idea each one added.
+- LeNet: LeCun and co-workers, digits on bank cheques. The template of every CNN since.
+- AlexNet: won the ImageNet challenge of 2012 by a large margin. Same template, much larger, trained on GPUs, with ReLU and dropout (Week 6). It started the deep-learning era.
+- VGG: depth by blocks of small kernels; previous slide.
+- ResNet: residual blocks; also global average pooling instead of large dense layers, so fewer parameters than VGG.
+- U-Net: Ronneberger and co-workers, for cell images in biology. The standard for segmentation in microscopy since. Act 4.
+- Our networks are tiny in comparison. Our data set is tiny too, and the task is simple.
+- When you read "a U-Net with a ResNet-34 encoder, pretrained on ImageNet" in a paper, you can now parse it: the left arm of the U-Net is a ResNet. The word "pretrained" is Week 8.
+- If you are late: skip this slide.
+:::
+
+## Checkpoint: depth {data-station="3"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. conv 3 × 3, conv 3 × 3, pool 2 × 2, conv 3 × 3. Receptive field? [→ $1+2+2=5$; pool: $5+1=6$, jump 2; conv: $6+2\cdot2=$ **10 pixels**.]{.fragment}
+2. 2 × 2 max pooling of the block $\begin{pmatrix}0.3&1.2\\0.8&0.1\end{pmatrix}$. Output, and which cell gets the gradient? [→ **1.2**; only the cell with 1.2.]{.fragment}
+3. A 30-layer plain CNN has a training loss that stays at the start value. Overfitting? [→ **No:** it does not train. Add residual connections (or normalisation).]{.fragment}
+4. Columns are 0.38 nm apart, pixels are 20 pm. Does a stack of five 3 × 3 layers see the neighbours? [→ **No:** 11 pixels = 0.22 nm; the neighbours need about 39 pixels.]{.fragment}
+
+::: {.notes}
+- Procedure: two minutes, then reveal.
+- Case 1: do the rule on the board. Start with r = 1, jump 1. Two convolutions: 3, then 5. Pooling 2 × 2: r = 5 + (2 − 1) · 1 = 6, jump 2. One more convolution: 6 + 2 · 2 = 10.
+- Case 2: the gradient of a maximum is 1 for the maximum and 0 for the others.
+- Case 3: the experiment of the last figure. The diagnosis comes from the training loss, not from the test score.
+- Case 4: the physical check. 1 + 5 · 2 = 11 pixels. Use pooling, or more layers, or a larger pixel.
+- Timing: 3 minutes. If you are late, do cases 1 and 3.
+:::
+
+<!-- ===== Act 4. U-Net ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 4 · U-Net
+:::
+::: {.act-question}
+How do we label every pixel?
+:::
+::: {.xp data-xp="redline" data-focus="4"}
+:::
+
+## The U-Net: context down, position up {data-station="4"}
+
+![Our U-Net. Left arm (encoder): two 3 × 3 convolutions, then 2 × 2 max pooling; the resolution halves (20 → 40 → 80 pm per pixel) and the channels double (16 → 32 → 64). Right arm (decoder): a transposed convolution doubles the resolution; the matching encoder maps are copied and attached (skip connections). A 1 × 1 convolution gives three class scores at every pixel.](img/fig_unet.png){width="100%" fig-alt="A U-shaped diagram: blocks going down with decreasing resolution and increasing channels, blocks going up, dashed copy arrows across, and an image at the input and a class map at the output"}
+
+::: {.claim}
+Output size = input size. *116 787 parameters* for any image size. No column finder, no patches.
+:::
+
+::: {.notes}
+- Purpose: the architecture of today, block by block. Must-know statement 6.
+- The problem: a classification CNN pools until the position is gone. For a segmentation we need a class at every pixel, at full resolution.
+- The idea of a fully convolutional network [@long2015fcn]: a network with only convolutions and pooling accepts any image size. Replace the dense head by a 1 × 1 convolution: a linear layer at every pixel. Then upsample back to full size.
+- The U-Net [@ronneberger2015unet] does the upsampling in steps, with learned layers. Left arm, the encoder: our two VGG blocks. At the bottom each unit sees 32 pixels, 0.64 nm; after the decoder each output pixel sees 44 pixels, 0.88 nm: the column and its nearest neighbours. This is the context: "is this a substrate or a film neighbourhood?"
+- Right arm, the decoder: a transposed convolution (2 × 2, stride 2) makes each pixel into a learned 2 × 2 block. The resolution doubles.
+- Skip connections: the encoder maps of the same resolution are copied across and attached as extra channels (concatenation). They carry the exact positions that the pooling lost. The decoder combines "what" from below with "where" from the left.
+- Output: a 1 × 1 convolution maps the 16 channels of the last block to 3 class scores per pixel; the softmax gives probabilities.
+- Count: the figure gives the parameters of each block. The bottom block has the most (55 k). The total does not depend on the image size: we train on crops of 128 × 128 and predict whole images of 502 × 502.
+- Two kinds of skip connections, do not mix them up: ResNet adds x (for the gradient); U-Net concatenates encoder maps (for the position).
+- The one point to land: down for context, up for resolution, across for position.
+:::
+
+## One image through the U-Net {data-station="4"}
+
+::: {.xp data-xp="unet"}
+:::
+
+::: {.notes}
+- Purpose: see the feature maps of the trained U-Net at each level, on a window that the network has never seen.
+- The setting: the U-Net trained on A, C, D, running here in the browser on a 3.2 × 2.6 nm window of image B: substrate left, film right. Click a block of the U.
+- Demo, step 1: e1, full resolution, 20 pm per pixel. Maps like those of the conv demo: spots and edges.
+- Demo, step 2: e2, then b. The maps get coarse: 80 pm per pixel at the bottom. Some maps of b are bright over the whole substrate and dark over the film, or the reverse. These units know the neighbourhood: they separate the two regions, not the columns.
+- Demo, step 3: d2, then d1. Sharp again. The column positions come back, with the region information mixed in.
+- Demo, step 4: "output". Three probability maps. The colour overlay below shows the classes: blue discs on the substrate columns, orange on the film columns. Compare with the true labels. Read the scores of the window.
+- Ask: "Which block knows whether a column is substrate or film? Which block knows exactly where it is?" b knows the region, e1 knows the position; the decoder combines them.
+- The one point to land: the U-Net classifies a pixel by its neighbourhood and places the label at the exact position.
+:::
+
+## A loss for every pixel {data-station="4"}
+
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Per pixel:** softmax over the 3 class scores, cross-entropy with the label: Week 6, for every pixel.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Mean** over all labelled pixels of the batch: $\mathcal L=-\frac{1}{|V|}\sum_{p\in V}\log \hat p_{p,\,t_p}$.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **No label** ($t_p=255$): the pixel is not in $V$; it gives no gradient.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Batches:** random crops of 128 × 128 from images A, C, D; Adam, 1 500 steps, 16 crops per step.
+:::
+:::
+
+```python
+for step in range(1500):
+    x, t = random_crops(train_images, n=16, size=128)      # x: (16, 1, 128, 128), t: (16, 128, 128)
+    z = unet(x)                                            # z: (16, 3, 128, 128), one score per class and pixel
+    loss = F.cross_entropy(z, t, ignore_index=255)         # mean over the labelled pixels
+    opt.zero_grad(); loss.backward(); opt.step()
+```
+
+::: {.notes}
+- Write the four lines on the board.
+- Step 1: nothing new. Each pixel is a classification with three classes. The loss is the cross-entropy of Week 6, the noise model of a categorical label (Week 2).
+- Step 2: the mean over all labelled pixels of all crops in the batch. A crop of 128 × 128 has 16 384 pixels; each one gives a term.
+- Step 3: pixels without a label (border, unclear candidates) are left out with `ignore_index`. Their output is computed, but it gets no gradient. This is how you handle incomplete labels.
+- Step 4: we train on random crops, not on whole images. Each step sees new positions; the network is fully convolutional, so the crop size does not matter for the weights.
+- The code is the complete training loop. Compare with Week 6: the same five lines. Only the model and the shape of the data changed.
+- A warning: the pixels of one crop are not independent samples. Neighbouring pixels share their context. 16 crops are 16 samples of the image, not 262 144.
+- The one point to land: segmentation is classification at every pixel, with one loss averaged over the labelled pixels.
+:::
+
+## Training: the loss falls, the IoU rises {data-station="4"}
+
+![Training of the U-Net on images A, C and D. Left: training loss. Right: scores on image B, which the network never sees in training: pixel accuracy, IoU of the substrate columns, IoU of the film columns. Dashed: the accuracy of "all background".](img/fig_training.png){width="88%" fig-alt="The training loss falls over 1500 steps; on the test image the pixel accuracy starts at the all-background level and rises a little, while the two IoU curves start at zero and rise steeply"}
+
+::: {.claim}
+The pixel accuracy starts at 91 % and moves 7 points. The IoU starts at *0* and tells the real story.
+:::
+
+::: {.notes}
+- Purpose: read a segmentation training curve, and see the first hint of the metric problem.
+- Left: the training loss falls from about 1 to below 0.1 in the first few hundred steps, then slowly.
+- Right: the scores on image B, every 50 steps. The pixel accuracy starts near 91 %: the network says "background" everywhere at first, and that is already 91 % right. It ends at 98 %.
+- The IoU curves start at 0: no column is found. The substrate IoU rises first: the substrate columns are bright and easy. The film IoU rises later and ends lower, about 0.69. The film columns are weaker, and some of the film labels are doubtful.
+- This is the honest way to watch a segmentation: a score per class, on an image that the network does not train on.
+- Here we watch image B during the training, and B is also our test image. As in Week 6: for a real decision (when to stop), use a separate validation image.
+- If you are late: skip this slide; the metric slide makes the same point.
+:::
+
+## The result on a new image {data-station="4"}
+
+![A window of image B (never seen in training): image, true labels, prediction of the U-Net, and the errors. Scores of the whole image B are given in the last panel.](img/fig_result.png){width="100%" fig-alt="Four panels of the same window: the image, the labelled columns, the predicted columns, and the errors in colour"}
+
+::: {.claim}
+Leave one image out (4 folds, 3 starts): IoU substrate *0.93*, film *0.68*. Columns found without a column finder: 96 % of them; position error 6.3 pm.
+:::
+
+::: {.notes}
+- Purpose: the result, honestly, with its errors.
+- Read the panels. The substrate columns are found with clean discs. The film columns are mostly found; the errors are at the edge of the film and in the weak sublattice.
+- The numbers, leave one image out, four folds, three random starts: pixel accuracy 98.2 %. IoU substrate 0.931, IoU film 0.680. Mean IoU 0.806 ± 0.007 over the starts. Per test image: A 0.72, B 0.82, C 0.84, D 0.84. Image A is the hardest; it has the largest share of "no column" maxima (166 of 598 labelled).
+- The U-Net also replaces the column finder. Take the local maxima of its foreground probability: 95.7 % of the labelled columns are found (recall), and 91.5 % of the found maxima are real labelled columns (precision). Their class agrees in 99.3 %. The centre of each predicted disc is 6.3 pm (RMS) from the Gaussian fit of Week 5. For comparison, Week 5 measured a precision of the Gaussian fit itself of 6 to 12 pm at these doses. So the network places the columns as well as we can check.
+- And image E: a fifth image of the same specimen that has no labels and was never used. Backup slide: 457 columns found, 321 substrate, 136 film.
+- The one point to land: one network, trained on three images, finds and classifies the columns of a new image, with no column finder and no patch.
+:::
+
+## Do the skip connections matter here? {data-station="4"}
+
+![Leave one image out, one start per setting. Film IoU (left) and position error of the found columns (right) against the depth of the U-Net, with (green) and without (red) skip connections.](img/fig_skip.png){width="90%" fig-alt="Film IoU near 0.7 for all U-Nets with skip connections and for the shallow ones without; the four-level U-Net without skip connections did not train"}
+
+::: {.claim}
+2 or 3 levels: with and without skips within 0.03 IoU, position error 6.3 to 7.1 pm. 4 levels without skips: *did not train* (all background).
+:::
+
+::: {.notes}
+- Purpose: test a claim of the textbook on our data, and report what we find, also when it is not the textbook result.
+- The textbook claim: skip connections give the U-Net its sharp boundaries; without them the output is blurred.
+- Our result, one random start each, leave one image out. Two levels: film IoU 0.686 with skips, 0.712 without. Three levels: 0.728 and 0.731. Position error 6.3 to 7.1 pm in all cases. So for our task the skips do not matter for the score.
+- Why not? Our objects are discs of 3.5 pixels radius, and our U-Net is shallow: at two levels the bottom is only 4 times coarser than the input, and the transposed convolutions can learn to place a disc from a 4 × 4 block. For large, irregular objects in deep U-Nets (grain boundaries, cells) the skips matter much more.
+- Four levels: with skips 0.723; without skips the network did not train. It says "background" everywhere: pixel accuracy 90.8 %, IoU 0. This is one random start; we did not test more. The plausible reason is the same as in the depth experiment: the long path down and up has no short way for the gradient. The skips are that short way.
+- The scientific habit to show: one claim, one controlled experiment, the result as it is, and its limits (here: one start per setting).
+- The one point to land: the skip connections are a path for the position and for the gradient; how much they matter depends on the depth and on the objects.
+:::
+
+## Checkpoint: the U-Net {data-station="4"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. Our U-Net was trained on crops of 128 × 128. Can it label a 502 × 502 image? [→ **Yes:** all layers are convolutions; the size must only be divisible by 4 (two poolings).]{.fragment}
+2. Input 3 channels (HAADF, ABF, a spectrum map), 5 classes. What changes in the U-Net? [→ The first conv: 3 input channels; the last 1 × 1 conv: **5 outputs**. Nothing else.]{.fragment}
+3. What does the 1 × 1 convolution at the end compute? [→ A **linear layer at every pixel:** 16 features → 3 scores.]{.fragment}
+4. Half of the pixels have no label (255). What happens in the loss? [→ They are **left out:** no gradient; the mean runs over the labelled pixels.]{.fragment}
+5. Without skip connections the output is blurred. Which part lost the position? [→ The **poolings** of the encoder; the skips bring the full-resolution maps back.]{.fragment}
+
+::: {.notes}
+- Procedure: two minutes, reveal one by one.
+- Case 1: a fully convolutional network has no fixed input size. The sizes must fit the poolings: with two poolings a multiple of 4. We pad the image by mirroring at the border.
+- Case 2: the multi-channel input is common in EM: simultaneous HAADF and ABF, or an EDS map. The first kernel then spans all channels.
+- Case 3: the 1 × 1 convolution is the dense layer of Week 6, applied at every pixel with the same weights.
+- Case 4: partial labels are normal in microscopy: a person labels some regions. The ignore index makes this possible.
+- Case 5: the textbook answer. Our own experiment showed that for our small discs the effect on the score is small.
+- Timing: 3 minutes.
+:::
+
+<!-- ===== Act 5. Validate ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 5 · Validate
+:::
+::: {.act-question}
+How good is a segmentation?
+:::
+::: {.xp data-xp="redline" data-focus="5"}
+:::
+
+## Accuracy, IoU, Dice: move the threshold {data-station="5"}
+
+::: {.xp data-xp="metrics"}
+:::
+
+::: {.notes}
+- Purpose: the students see why the pixel accuracy fails for segmentation, on the real prediction of image B.
+- The setting: the probability map of the U-Net for image B. A pixel is predicted as "film column" when its probability is above the threshold. Green: true positive. Red: false positive. Amber: false negative. True negatives have no colour. The numbers are for the whole image.
+- Demo, step 1: the slide opens with the usual rule, the class with the largest probability. Film: pixel accuracy, IoU 0.69, Dice. Read the four counts.
+- Demo, step 2: press "predict nothing". No pixel is film. The accuracy for the question "film or not" is still above 95 %. The IoU is 0. Ask: "Which number would you report?"
+- Demo, step 3: move the threshold from 0.05 to 0.95. Surprise: little changes; the film IoU stays between about 0.66 and 0.69. The network is very confident: most pixels have a probability near 0 or near 1. A threshold sweep is a test of the calibration too; here it says "over-confident" (Week 6, Week 11).
+- Demo, step 4: the bars: "predict nothing" has almost the same accuracy as the U-Net (film: 95.9 % against 98.6 %), but IoU 0 against 0.69. That is the whole lesson in two bars.
+- Switch to the substrate class and repeat step 2: the substrate is easier, IoU 0.93.
+- The one point to land: when one class covers most of the image, report IoU or Dice per class, not the pixel accuracy.
+:::
+
+## IoU and Dice {data-station="5"}
+
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Counts** for one class: TP, FP, FN, TN. The accuracy is dominated by TN.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **IoU** $=\dfrac{|A\cap B|}{|A\cup B|}=\dfrac{TP}{TP+FP+FN}$. No TN.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Dice** $=\dfrac{2TP}{2TP+FP+FN}$ $=\dfrac{2\,\mathrm{IoU}}{1+\mathrm{IoU}}$.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **U-Net, new image:** accuracy 98.2 % (all background 90.8 %). IoU 0.93 / 0.68.
+:::
+:::
+
+::: {.claim}
+Report one IoU (or Dice) *per class*, on images that the network never saw, with the spread over images and starts.
+:::
+
+::: {.notes}
+- Write the four lines on the board. Must-know statement 7.
+- Step 1: the four counts for one class. With 91 % background, TN is huge, and the accuracy is close to 1 for almost any prediction.
+- Step 2: IoU, intersection over union: the overlap of predicted and true region, divided by their union. 1 for a perfect match, 0 for no overlap. TN does not appear.
+- Step 3: Dice is the F1 score of the class. It is always larger than IoU for a partial overlap; the two are related by a monotone function, so they rank models in the same way. Use one of them, and say which one.
+- Check the relation with our numbers: IoU 0.68 gives 2 · 0.68 / 1.68 = 0.81. That is the Dice of the film.
+- Step 4: the numbers of the last slides.
+- Other scores you will meet: for objects (columns, particles), a detection score: precision and recall of the found objects with a distance tolerance, as on the result slide. For boundaries: a boundary F-score. Choose the score that fits the question.
+- The one point to land: IoU and Dice ignore the true negatives; that is why they are the scores for segmentation.
+:::
+
+## Class imbalance: which loss? {data-station="5"}
+
+![Leave one image out. IoU of the substrate and film columns for four losses: cross-entropy (3 starts), cross-entropy + soft Dice, soft Dice alone, weighted cross-entropy with weights 1 : 5 : 5 (1 start each).](img/fig_losses.png){width="86%" fig-alt="Grouped bars: substrate IoU about 0.93 for all losses; film IoU about 0.68 to 0.72 for the cross-entropy variants and near zero for Dice alone"}
+
+::: {.claim}
+Cross-entropy + Dice and weighted cross-entropy: film IoU *0.72* (cross-entropy alone 0.68). Dice alone: film IoU *0.04*.
+:::
+
+::: {.notes}
+- Purpose: the standard remedies for class imbalance, tested on our data. Must-know statement 8.
+- The problem: in the cross-entropy each pixel counts once. 91 % of the pixels are background, so the network spends most of its effort on the background.
+- Remedy 1, weighted cross-entropy: multiply the loss of the column pixels by 5. Film IoU 0.715 instead of 0.680. One start only, so do not read too much into 0.03; the spread over starts for the plain cross-entropy was 0.007 in the mean IoU.
+- Remedy 2, soft Dice: compute the Dice score from the probabilities (not from hard decisions), so it has a gradient, and use 1 − Dice as a loss [@milletari2016vnet]. It is a ratio, so the number of background pixels does not dominate it. Cross-entropy + Dice: film IoU 0.716.
+- Dice alone: substrate fine (0.94), film 0.04. The network labels large parts of the background as film. Our Dice term uses only the two column classes, and it is computed over the whole batch: a false positive costs little when the batch has many true film pixels, and nothing pushes the background pixels back. The cross-entropy term does. This is a known failure; combine Dice with cross-entropy.
+- Remedy 3, focal loss [@lin2017focal]: lowers the weight of the easy pixels. Remedy 4, sampling: choose crops that contain the rare class more often.
+- The candidates of Week 5, classified from the probability map: cross-entropy 91.6 %, weighted 94.7 %, cross-entropy + Dice 94.0 %.
+- The one point to land: handle the imbalance in the loss or in the sampling, and test the choice on a new image.
+:::
+
+## Split by image, not by tile {data-station="5"}
+
+![Mean IoU of the U-Net. Left: tiles of 96 × 96 pixels from all four images, split at random (62 for training, 20 for test). Right: leave one image out; dots are the four test images.](img/fig_split.png){width="62%" fig-alt="Two bars: random tiles 0.77, new image 0.81 with the per-image values between 0.72 and 0.84"}
+
+::: {.claim}
+Here the random tile split was *not* optimistic (0.77 against 0.81). The rule stays: the split defines the claim.
+:::
+
+::: {.notes}
+- Purpose: the grouped validation of Weeks 4 and 5, for images; and an honest result that is not the expected one.
+- The rule: tiles of one micrograph share the specimen, the session, the drift, the noise level, the focus. A random split of tiles puts parts of the same image into training and test. The score then measures "a new region of a known image", not "a new image".
+- We tested it. Random tiles of 96 × 96 pixels from all four images, 62 for training, 20 for test: mean IoU 0.77. Leave one image out: 0.81 (per image 0.72 to 0.84).
+- So here the leak did not raise the score. Two plausible reasons: our four images are very similar (one specimen, one session), so a "new image" is not much harder than a new region; and the tile training saw only 62 tiles, less than three whole images. We did not test which reason it is.
+- Week 6 showed the leak with raw detector counts: 97 % on random folds, 67 % on a new image. It appears when the images differ in something that the model can use.
+- The rule does not depend on this result: the split must match the claim. If you claim "works on a new specimen", test on a new specimen. Our four images come from one specimen; our claim is only "a new image of this specimen".
+- And never use overlapping tiles across the split: then the test pixels are literally training pixels.
+- The one point to land: split by the unit of your claim (image, specimen, session); a random split of tiles answers a different question.
+:::
+
+## The ladder, with the new rungs {data-station="5"}
+
+![Accuracy on the candidates of a new image (leave one image out, 1 934 candidates, four folds), all models of Weeks 5 to 7 on the same folds. Today's models in colour; error bars: spread over random starts.](img/fig_ladder.png){width="92%" fig-alt="Horizontal bars: descriptor models 75 to 84 percent, pixel models 94 to 96 percent, the two CNNs 96 to 97 percent, the U-Net 92 percent"}
+
+::: {.claim}
+Patch CNNs: *96.4 / 97.0 %*, the best rungs. U-Net: 91.6 %, but it needs no column finder and labels every pixel.
+:::
+
+::: {.notes}
+- Purpose: put today's models on the ladder of Weeks 5 and 6, on identical folds.
+- Read from the bottom. Majority class 48.7 %. Six descriptors: logistic regression 74.5 %, forest 84.0 %, dense network 83.9 %. 256 pixels: logistic regression 94.0 %, dense network 94.1 %, forest 95.7 %.
+- New: CNN with global pooling 96.4 ± 0.1 %, CNN with flatten 97.0 ± 0.3 %, mean of three starts. On the images as recorded, the two CNNs are equal within the noise. The pooling CNN has the shift invariance; the flatten CNN has not.
+- The U-Net, classifying the candidates from its probability map: 91.6 ± 1.2 %. Lower than the patch models. Its errors (confusion, seed 0): 83 of 685 film columns are called background, 47 of 307 noise maxima are called film. The U-Net did not see these candidates as a separate input; it decided for every pixel, with a label disc of 70 pm. The patch models got the centred candidate as input: an easier, narrower task. With the weighted loss the U-Net reaches 94.7 %.
+- So which model is best? It depends on the question. To classify candidates that a column finder gives: the patch CNN. To find and classify columns in a new image with no other tool: the U-Net, and it also gives the positions to 6 pm.
+- The one point to land: compare on identical folds, and compare models that answer the same question.
+:::
+
+## Checkpoint: validation {data-station="5"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. 1 000 000 pixels, 20 000 belong to a particle. The model predicts no particle. Accuracy? IoU? [→ **98 %**; IoU **0**.]{.fragment}
+2. TP = 60, FP = 20, FN = 20. IoU and Dice? [→ IoU $60/100=$ **0.60**; Dice $120/160=$ **0.75**.]{.fragment}
+3. Your segmentation reaches IoU 0.95 on random tiles of three micrographs. What do you ask? [→ **"On a new micrograph? A new specimen?"** Tiles of one image share everything.]{.fragment}
+4. The film class has IoU 0.68, the substrate 0.93. Name two remedies to try. [→ **Weighted cross-entropy, + Dice**, focal loss, sampling crops with more film; and check the labels.]{.fragment}
+
+::: {.notes}
+- Procedure: two minutes, reveal.
+- Case 1: the imbalance trap with numbers. Exactly the "predict nothing" button.
+- Case 2: Dice = 2 · 0.6 / 1.6 = 0.75: the relation of the last slide.
+- Case 3: the question of Weeks 4 to 7.
+- Case 4: the remedies of the loss slide. And the labels: some film "errors" are doubtful labels. A better label set can be the largest gain.
+- Timing: 3 minutes.
+:::
+
+<!-- ===== Act 6. Explain ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 6 · Explain
+:::
+::: {.act-question}
+Where does the network look?
+:::
+::: {.xp data-xp="redline" data-focus="6"}
+:::
+
+## Where does the U-Net look? {data-station="6"}
+
+::: {.xp data-xp="explain"}
+:::
+
+::: {.notes}
+- Purpose: two local explanations of one decision of the U-Net, on real targets of image B. Must-know statement 9.
+- The setting: 28 target pixels of image B: 12 substrate columns, 12 film columns, 8 noise maxima of the amorphous layer. For a target we explain the score of one class at that one output pixel.
+- Panel 2, gradient saliency [@simonyan2014saliency]: the derivative of the class score with respect to every input pixel, |∂z_c/∂x|. Large where a small change of the input changes the score most. Backpropagation (Week 6) gives it in one backward pass.
+- Panel 3, occlusion [@zeiler2014visualizing]: cover a 5 × 5 pixel square with the mean value, and measure how much the probability of the class falls. Move the square over the window. Red: covering here hurts the decision.
+- Demo, step 1: a film column. The saliency is concentrated on the column and its nearest neighbours: 45 % of the squared gradient within 80 pm, 86 % within 200 pm. The occlusion map is red on the column itself: covering it lowers the film probability by 0.37 on average for the film targets.
+- Demo, step 2: a substrate column. The probability is 1.000, and covering anything changes it by less than 0.001. The network is so sure that one covered patch does not matter. The occlusion map is empty, not because nothing matters, but because the decision has a large margin. A limit of occlusion. For 20 of the 28 targets the plain U-Net is saturated like this.
+- Look also at the noise maximum that the plain U-Net calls a film column with p = 100 %: a confident error. Its saliency looks as "reasonable" as that of a correct decision.
+- Demo, step 3: switch to "trained with augmentation". The saliency spreads out (21 % within 80 pm, 70 % within 200 pm), and covering a place farther than 280 pm costs more (0.12 against 0.04 for film targets). This network uses more context.
+- Demo, step 4: "random weights". The saliency of a network with random weights is also a compact spot (95 % within 80 pm). So a compact spot alone does not prove that the trained network learned something sensible. This is the sanity check of Adebayo and co-workers [@adebayo2018sanity]: an explanation must change when the model changes.
+- The one point to land: saliency asks "what would change the score"; occlusion asks "what does the decision need"; neither one is a proof.
+:::
+
+## Saliency, occlusion, and the sanity check {data-station="6"}
+
+![Three targets of image B (rows): a substrate column, a film column, a noise maximum. Columns: the 64 × 64 pixel window (1.28 nm); gradient saliency of the trained U-Net; occlusion map (red: covering this place lowers the probability); saliency of a U-Net with random weights. Dashed circle: 0.38 nm, the nearest columns.](img/fig_saliency.png){width="92%" fig-alt="A grid of image windows with heat-map overlays: the trained network's saliency on the target column and its neighbours, occlusion maps, and the compact saliency of a random network"}
+
+::: {.claim}
+A map that looks plausible is not yet an explanation. It must *depend on the model*, and it must *survive an intervention*.
+:::
+
+::: {.notes}
+- Purpose: the stored maps side by side, and the two tests that an explanation must pass.
+- Read the rows. The trained U-Net looks at the target and at its neighbours within about 0.4 nm. That fits the physics: the neighbours decide substrate or film, as `d1` and `psi4` did in Week 5.
+- The last column: the random network. Also a compact spot, centred on the target. A network with random weights is still a stack of local filters; its gradient is still local. So "the map is on the column" is not a proof of learning. The test is the difference to the random map, not the map alone.
+- Further known problems: saliency maps are noisy, they can change when a constant is added to the input [@kindermans2019reliability], and they show sensitivity, not cause.
+- Test 1, the model test: randomise the weights layer by layer; the map must change [@adebayo2018sanity].
+- Test 2, the data test: change the input in a way that the explanation predicts to matter, or to not matter, and watch the prediction. That is an intervention. Next slides.
+- The one point to land: use explanations to form hypotheses, then test them.
+:::
+
+## Grad-CAM: a coarse map from the last layer {data-station="6"}
+
+![Grad-CAM for the patch CNN on three patches of image B: the patch, the Grad-CAM map of the last convolution (4 × 4, upsampled), and the gradient saliency of the same patch.](img/fig_gradcam.png){width="80%" fig-alt="Three rows of small patches with a coarse four by four heat map and a fine saliency map"}
+
+::: {.claim}
+Grad-CAM $=\mathrm{ReLU}\big(\sum_k \alpha_k A_k\big)$, $\alpha_k=$ mean of $\partial z_c/\partial A_k$: *which region*, at the resolution of the last layer.
+:::
+
+::: {.notes}
+- Purpose: the third standard explanation, for classification CNNs [@selvaraju2017gradcam].
+- The recipe: take the maps A_k of the last convolution (here 32 maps of 4 × 4). Compute the gradient of the class score with respect to each map, and average it over the positions: that is the weight α_k of map k. Sum the maps with these weights, keep the positive part, upsample to the patch size.
+- The result is coarse: 4 × 4 here. It answers "which region of the patch made the decision", not "which pixel".
+- Compare with the saliency on the right: fine, noisy, pixel by pixel.
+- For a U-Net the output is already a map, so Grad-CAM is less used there; saliency and occlusion for single output pixels are the tools of the last slides.
+- If you are late: skip this slide.
+:::
+
+## Intervene: change the image, watch the prediction {data-station="6"}
+
+::: {.xp data-xp="interv"}
+:::
+
+::: {.notes}
+- Purpose: test the network with a change that must not matter physically. The central experiment of Act 6.
+- The setting: the U-Net runs live on a window of image B. The slider adds a smooth intensity ramp over the whole image, from left to right, and then standardises the image again, as the input pipeline does. In a real specimen a thickness wedge, a contamination layer or a detector gain drift does this. The columns do not move.
+- Demo, step 1: ramp 0. The window is labelled well.
+- Demo, step 2: move the ramp slowly to +1.5: the right side gets brighter. Watch the film columns: many lose their orange label, and some become blue (substrate). The mean IoU of the whole image falls from 0.81 to 0.44; the film IoU from 0.69 to 0.23. At +2: mean IoU 0.33.
+- Ask: "What does that tell us about what the network uses?" It uses the brightness of a region to tell substrate from film. In all training images the substrate is the bright region. The brightness after standardisation is a shortcut: it predicts the label in the training data, but it is not the physics. The physics is the lattice: the spacing and the second sublattice.
+- Demo, step 3: ramp −1.5: 0.78. Darkening the right side makes the film darker, which the network already expects. So the effect is one-sided, as the shortcut predicts.
+- Demo, step 4: switch to the model "+ rotations". No better for the ramp (0.45 at +1.5). Rotation augmentation does not teach brightness invariance.
+- Demo, step 5: switch to "+ rotations + intensity": trained with random gain, offset and ramps. At +1.5: 0.82. The curve is flat from −2 to +2 (0.81 to 0.83). And at ramp 0 it is not worse: 0.83 against 0.81.
+- Toggle the chart to "against rotation": the plain U-Net loses 0.1 IoU when the image is rotated or mirrored; the augmented ones less.
+- The one point to land: an intervention is the test of an explanation; when it reveals a shortcut, fix the training data.
+:::
+
+## The shortcut, and its repair {data-station="6"}
+
+![Mean IoU on image B. (a) against the rotation of the image; (b) against the amplitude of an intensity ramp (left to right); (c) unchanged, mirrored, and shifted by half a pixel. Red: plain U-Net. Amber: trained with rotations and mirrors. Green: trained with rotations, mirrors and random gain, offset and ramps.](img/fig_seg_robust.png){width="100%" fig-alt="Three panels: under rotation all three models lose some IoU; under a positive intensity ramp the plain and rotation-trained models fall steeply while the intensity-trained model is flat; mirror and half-pixel shift hurt the plain model most"}
+
+::: {.claim}
+Ramp +1.5: plain *0.44*, intensity-augmented *0.82*. A half-pixel shift alone takes the plain U-Net from 0.81 to *0.70*. Same test image, same score on it.
+:::
+
+::: {.notes}
+- Purpose: the stored curves of all interventions, and a second fragility that we did not expect.
+- Panel b, the ramp: red and amber fall steeply for positive ramps; green is flat. The repair works in the range that the training showed.
+- Panel a, the rotation: all three lose about 0.05 IoU at 10°. The plain U-Net ends at 0.70 at 90°.
+- Panel c: the mirror image: plain 0.69, rotation-trained 0.82. And the half-pixel shift: we resample the image by half a pixel, which smooths it a little and changes nothing else. The plain U-Net falls from 0.81 to 0.70. The rotation-trained U-Net: 0.79. The plain U-Net is sensitive to the sharpness of the image: all its training images had the same sharpness. A rotated training image is resampled and a little smoother; that is why the rotation training repairs this too.
+- So the drop under rotation in panel a is partly a drop by the resampling, not by the orientation. To separate the two, the half-pixel control is necessary. A good intervention study always has a control that changes only one thing.
+- The general lesson [@geirhos2020shortcut]: a network uses every feature that predicts the label in the training data. Brightness and sharpness predicted the label in our three training images. Our validation by image could not see it, because image B has the same brightness pattern and sharpness.
+- In microscopy, typical shortcuts are: brightness or contrast settings, scan direction, the noise level of one detector, a scale bar or text in the image, the position in the field of view, the specimen preparation of one batch.
+- The one point to land: test the transformations that must not matter, with controls; then put the missing variation into the training data.
+:::
+
+## From explanation to evidence {data-station="6"}
+
+1. **Look:** saliency, occlusion, Grad-CAM for single decisions, also for errors.
+2. **Check the map:** compare with a network with random weights; the map must change.
+3. **Form a hypothesis:** "the network uses the brightness of the region".
+4. **Intervene:** change only that feature (ramp, mirror, resampling), with a control; measure the score.
+5. **Repair the data:** augmentation with the missing variation (Week 8), more diverse images, better labels.
+6. **Report:** the scores under the interventions, next to the score on the plain test image.
+
+::: {.claim}
+Same score on the test image, different physics: only steps 3 and 4 can tell the two networks apart.
+:::
+
+::: {.notes}
+- Purpose: the procedure of Act 6 as a checklist for the students' own work. Must-know statement 10.
+- Step 1: explanations are cheap; make them for correct and for wrong decisions.
+- Step 2: the sanity check. A map that does not change when the weights are random explains the input, not the model.
+- Step 3: write down what you think the network uses. A testable sentence.
+- Step 4: the intervention. It is the experiment that turns a picture into evidence. Change one thing; keep a control.
+- Step 5: the repair is mostly in the data, not in the architecture: augmentation with the missing variation (gain, offset, ramp, rotation, resampling), images from other sessions and specimens. Week 8 is about this.
+- Step 6: report robustness. A table with "plain test image" and "under a ramp" tells a reader much more than one number.
+- The claim: the plain U-Net (0.81) and the intensity-trained U-Net (0.83) look the same on image B. One of them fails on the next specimen with a thickness gradient.
+- The one point to land: an explanation is a hypothesis; an intervention is the test.
+:::
+
+## Checkpoint: explanations {data-station="6"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. A saliency map shows the columns clearly. Is the network good? [→ **Not proven:** a random network also gives a local map. Compare with the random map; test on new images.]{.fragment}
+2. Occlusion of every region changes p(substrate) by less than 0.001. Is nothing important? [→ **No:** the decision has a **large margin**; one covered patch is not enough to change it.]{.fragment}
+3. The U-Net fails when the image gets an intensity ramp. Name a test and a repair. [→ Test: **ramp sweep** on test images. Repair: **train with random ramps, gain, offset**.]{.fragment}
+4. A classifier of "damaged / intact" particles has 99 % on a random test set. All damaged particles were imaged on Monday with a new detector. Your worry? [→ **Shortcut:** it may detect the detector. Test on Monday intact and Tuesday damaged particles.]{.fragment}
+
+::: {.notes}
+- Procedure: two minutes, reveal.
+- Case 1: the sanity check of the explain demo.
+- Case 2: the limit of occlusion: it tests one change at a time.
+- Case 3: the experiment of the last slides.
+- Case 4: a typical shortcut in microscopy. The acquisition day, the detector or the operator predicts the label. Only a design where these factors vary within each class can rule it out. This is Week 4 (group split) and Week 6 (shortcut) together.
+- Timing: 3 minutes.
+:::
+
+<!-- ===== Wrap-up ===== -->
+
+## The red line, complete
+
+::: {.xp data-xp="redline" data-mode="summary"}
+:::
+
+::: {.notes}
+- Purpose: one picture of the 90 minutes.
+- Walk along the line. Convolution: slide, multiply, sum; a matched filter that the network learns. Layer: locality and shared weights; few parameters; shift in, shift out. Depth: stacks of 3 × 3 and pooling make the field grow; residual connections make depth trainable. U-Net: down for context, up for resolution, across for position; a class for every pixel. Validate: IoU and Dice per class; a split by image. Explain: saliency and occlusion; the intervention found a shortcut.
+- The arrow back: the shortcut sent us back to the training data, not to a larger network.
+- The three numbers of the first slide. 9 → 95 %: the dense network has no shift symmetry; the CNN with global pooling has it by construction. 98 %: the pixel accuracy of the U-Net, against 91 % for "all background"; the real scores are IoU 0.93 and 0.68. 0.69 → 0.23: the film IoU under an intensity ramp; the U-Net used the brightness of the region.
+- Connection to the earlier weeks: the matched filter (Week 2); the loss from the noise model (Weeks 2, 6); the validation by group (Week 4); invariant descriptors (Week 5); backpropagation and shortcut (Week 6).
+- The one sentence for the way home: a CNN builds the symmetries of an image into the model; everything that is not built in must come from the data, and must be tested.
+:::
 
 ## Must-know for the exam
 
-:::: {.incremental}
-- Output size $\lfloor (H+2p-k)/s\rfloor+1$ and parameter count $C_{out}(C_{in}k^2+1)$ — independent of $H,W$.
-- $f(T x)=T f(x)$ (equivariance) vs $f(Tx)=f(x)$ (invariance); CNNs are **not** rotation-equivariant by default.
-- Stacked 3×3 convs: receptive field grows by 2 per layer; pooling/stride multiplies the growth.
-- ResNet: $\mathbf{y}=F(\mathbf{x})+\mathbf{x}$ eases optimisation; U-Net skips concatenate encoder features to restore localisation.
-- IoU, Dice ($=2\mathrm{IoU}/(1+\mathrm{IoU})$); pixel accuracy is misleading under imbalance; soft Dice / weighted BCE as remedies.
-- Saliency $|\partial z_c/\partial \mathbf{x}|$, Grad-CAM (last conv layer), occlusion (model-agnostic); a plausible map can reveal a shortcut, and must pass a randomisation sanity check.
-::::
+::: {.mustknow}
+::: {.mk}
+[1]{.mk-n} [Conv layer = dense layer + locality + weight sharing: $C_\text{out}(C_\text{in}k^2+1)$ parameters, independent of the image size; $H_\text{out}=\lfloor(H+2p-k)/s\rfloor+1$.]{.mk-t}
+:::
+::: {.mk}
+[2]{.mk-n} [Convolution is shift-equivariant, $f(T x)=T f(x)$; global pooling gives invariance, $g(Tx)=g(x)$. Segmentation needs equivariance.]{.mk-t}
+:::
+::: {.mk}
+[3]{.mk-n} [No built-in rotation or mirror symmetry: use augmentation, test-time averaging over the group, or equivariant layers.]{.mk-t}
+:::
+::: {.mk}
+[4]{.mk-n} [Receptive field: $r\leftarrow r+(k-1)\,j$ per conv; a 2 × 2 pooling doubles $j$. Three 3 × 3 = one 7 × 7 field with $27C^2$ instead of $49C^2$ weights.]{.mk-t}
+:::
+::: {.mk}
+[5]{.mk-n} [Residual block $\mathbf y=F(\mathbf x)+\mathbf x$: the identity path carries the gradient; deep plain stacks do not train (degradation).]{.mk-t}
+:::
+::: {.mk}
+[6]{.mk-n} [U-Net: encoder (context) + decoder (resolution) + concatenating skips (position); a class score per pixel; per-pixel cross-entropy, unlabelled pixels ignored.]{.mk-t}
+:::
+::: {.mk}
+[7]{.mk-n} [IoU $=TP/(TP+FP+FN)$, Dice $=2TP/(2TP+FP+FN)=2\,\mathrm{IoU}/(1+\mathrm{IoU})$. Pixel accuracy fails under imbalance (all background: 91 %).]{.mk-t}
+:::
+::: {.mk}
+[8]{.mk-n} [Imbalance: weighted cross-entropy, + soft Dice, focal loss, sampling. Validate by micrograph / specimen, never by tiles of one image.]{.mk-t}
+:::
+::: {.mk}
+[9]{.mk-n} [Saliency $|\partial z_c/\partial\mathbf x|$, Grad-CAM (weighted last-layer maps), occlusion (probability drop): local explanations of one decision.]{.mk-t}
+:::
+::: {.mk}
+[10]{.mk-n} [An explanation must pass a weight-randomisation check and an intervention. Shortcuts (here: brightness) are invisible to a same-distribution test.]{.mk-t}
+:::
+:::
 
-:::: {.notes}
-- These mirror the written must-know list for Week 7 (course exam must-know document).
-- Typical exam questions: compute an output shape and parameter count; explain why accuracy 0.91 can mean "nothing found"; explain what the shortcut model's saliency shows and why test accuracy did not reveal it.
-::::
+::: {.notes}
+- These ten statements are the exam scope of this week. The long version is in the must-know list of the course.
+- Each statement has its slide: 1 and 2 in Act 2, 3 in Act 2, 4 and 5 in Act 3, 6 in Act 4, 7 and 8 in Act 5, 9 and 10 in Act 6.
+- Typical exam tasks: count the parameters and the output size of a conv layer (checkpoint of Act 2); compute a receptive field (checkpoint of Act 3); compute IoU and Dice from counts (checkpoint of Act 5); explain why a pixel accuracy of 98 % can be useless; design an intervention test for a suspected shortcut (checkpoint of Act 6).
+:::
+
+## Self-study this week
+
+::: {.columns}
+::: {.column width="60%"}
+**Notebook (molab):** `notebooks/unit07_cnns_unets.py`: "CNNs and a U-Net on real HAADF-STEM data"
+
+1. Parts 1–2: a convolution in NumPy and in PyTorch; output size and parameters; the equivariance test.
+2. Parts 3–4: the patch CNN against the dense network of Week 6; receptive fields; a U-Net that labels every pixel.
+3. Parts 5–6: IoU and Dice; the class of every candidate; saliency with autograd; the intensity-ramp test (⭐ train with random ramps).
+
+[Exercises with automatic checks; CPU only, PyTorch, NumPy and Matplotlib. Sign in to molab → **Fork** → your own copy.]{.muted}
+:::
+::: {.column width="40%"}
+[![](https://molab.marimo.io/molab-shield.svg){width="420" fig-alt="Open in molab"}](https://molab.marimo.io/github/ECLIPSE-Lab/public_presentations/blob/main/data_science_for_em/notebooks/unit07_cnns_unets.py)
+
+**Reading:** Goodfellow, Bengio and Courville, *Deep Learning*, chapter 9 [@goodfellow2016deep]; Ronneberger et al. on the U-Net [@ronneberger2015unet]; Geirhos et al. on shortcut learning [@geirhos2020shortcut]. EM examples: Ziatdinov et al. [@ziatdinov2017deep], Madsen et al. [@madsen2018deep], Lin et al. [@lin2021temimagenet].
+:::
+:::
+
+::: {.notes}
+- The notebook uses the same four images and the same pixel labels as the lecture. It downloads the data from the course repository; no download by hand is necessary.
+- This is the first notebook with PyTorch. The students write the convolution in NumPy first, then use `F.conv2d` and `nn.Conv2d`, and then build the patch CNN and the U-Net.
+- The U-Net trains on a CPU in a few minutes, in a short version. The notebook can also load the weights of the lecture networks.
+- Each exercise has an automatic check and a solution cell. The exercises with the star are optional.
+- The reading: chapter 9 of the Deep Learning book covers convolutional networks. The three EM papers apply CNNs and U-Nets to atomic-resolution images: column finding and classification, local structure, and a large training library.
+:::
 
 ## Next week: small data — augmentation, transfer & self-supervision
 
-:::: {.incremental}
-- **Next week's question:** you have 30 labelled TEM images. How do you train a reliable CNN?
-- **Physics-respecting augmentation:** rotations/flips from the crystal symmetry, Poisson noise at the right dose, drift, scratches — the fix for today's scratch failure.
-- **Transfer learning:** start from a pretrained encoder (e.g. a ResNet) — linear probe vs fine-tune.
-- **Synthetic data & sim-to-real:** Voronoi grains, simulated HRTEM — free labels like today's notebook.
-- **Self-supervised learning & foundation models:** SimCLR, masked autoencoders, DINO; SAM / μSAM for microscopy.
-::::
+::: {.claim}
+Today the repair of the shortcut was more varied training data. Next week: how to get the most from few labelled images.
+:::
 
-:::: {.notes}
-- Close the loop: today's two failure cases (missed faint particles, scratch false positives) and the rotation non-equivariance are all addressed by next week's toolbox.
-- The one point to land: today's CNN and U-Net mechanics are the prerequisite for all of Week 8's strategies.
-- Transition to the notebook: "Work through the notebook before Week 8 — especially the ablation exercise."
-::::
+- **Augmentation** that respects the physics: which transformations are allowed for which specimen.
+- **Transfer learning:** start from a network trained on other images; fine-tune with few labels.
+- **Self-supervision:** learn features from unlabelled images (we have image E and thousands more in STEM-Bank-26).
+- **Foundation models** for microscopy, and how to test them honestly.
+
+::: {.notes}
+- Bridge: the intensity-trained U-Net was the repair of today. It used only one kind of augmentation, and three training images. Labels are the scarce resource in microscopy; images are not.
+- Augmentation: the physics tells you which transformations are allowed. Rotations for a single column; not a mirror for a chiral structure; intensity ramps for thickness gradients; noise at the right dose (Week 2).
+- Transfer and self-supervision: networks trained on many images give features that work with few labels. The linear-probe and fine-tune protocols, and their honest validation.
+- Preparation: repeat the U-Net and the IoU of today.
+:::
 
 <!-- BEGIN prev-next -->
 
@@ -845,39 +1118,94 @@ Top-right: $\max(2,4,7,8)=8$.
 
 ## Backup slides {visibility="uncounted"}
 
-Material not covered in the 90-minute lecture path — for questions and self-study.
+Material outside the 90-minute path, for questions and self-study.
 
-## Residual blocks in practice: BN, stages, and why EM cares {visibility="uncounted"}
+## What the ramp does to the labels {visibility="uncounted"}
 
-:::: {.incremental}
-- **Basic block:** conv3×3 → BN → ReLU → conv3×3 → BN, **add** input, ReLU. If shapes change (stride 2, more channels) the skip uses a 1×1 conv.
-- **Gradient view:** $\frac{\partial \mathbf{y}}{\partial \mathbf{x}} = \mathbf{I} + \frac{\partial F}{\partial \mathbf{x}}$ — the identity term carries the gradient through every block unattenuated.
-- **Stages:** ResNet-18/34/50 = 4 stages of residual blocks, stride-2 between stages, global average pooling + one linear layer (no big dense head: ResNet-18 ≈ 11 M params vs VGG-16 ≈ 138 M).
-- **EM use:** ResNet backbones are the standard *encoder* for U-Net-style segmenters and the usual starting point for transfer learning (Week 8).
-- Skip connections appear twice today: **additive** (ResNet: ease optimisation) and **concatenating** (U-Net: restore spatial detail).
-::::
+![A window of image B at the substrate / film interface, without and with an intensity ramp of amplitude +1.5. Top: plain U-Net. Bottom: U-Net trained with random gain, offset and ramps.](img/fig_shortcut.png){width="74%" fig-alt="The plain U-Net relabels most film columns as substrate when the right side of the image gets brighter"}
 
-:::: {.notes}
-- Draw the basic block on the board, and the 1×1 projection skip for the stride-2 case.
-- The one point to land: identity + small correction. Blocks that are not needed can learn $F\approx 0$ and become near-identity — depth stops hurting.
-- Misconception to preempt: "ResNet and U-Net skips are the same thing." Same name, different purpose: ResNet adds $x$ to help optimisation; U-Net concatenates encoder features to recover *where*.
-- EM anchor: literature on nanoparticle/defect segmentation constantly says "U-Net with ResNet-34 encoder, ImageNet-pretrained" — students can now parse every word of that sentence (the "pretrained" part is Week 8).
-- Transition: "Classification networks produce one label per image. For EM segmentation we need one label per pixel — that is U-Net."
-::::
+![](img/fig_shortcut_aug.png){width="74%" fig-alt="The intensity-augmented U-Net keeps the labels under the same ramp"}
 
-## EM case study: Au nanoparticle phase segmentation {visibility="uncounted"}
+::: {.notes}
+- Plain U-Net, whole image B, ramp +1.5: 4 606 film pixels become substrate, 1 340 film pixels become background; film pixels 8 629 → 4 315, substrate pixels 15 113 → 21 305. Film IoU 0.69 → 0.23.
+- Intensity-augmented U-Net: 17 film pixels become substrate; film IoU 0.73 → 0.71.
+- The direction of the change is the prediction of the shortcut hypothesis: brighter means substrate.
+:::
 
-![U-Net applied to TEM images of Au nanoparticles on an amorphous support. Left: input TEM image (representative Au-nanoparticle-on-amorphous-support TEM segmentation task). Centre: ground-truth binary mask (crystalline=bright, amorphous=dark). Right: U-Net prediction — pixel-wise classification matching the ground truth closely.](img/unet_em_casestudy.png){width="85%"}
+## Image E: a fifth image, never used {visibility="uncounted"}
 
-:::: {.notes}
-- Describe the physical task: "Au nanoparticles are crystalline — they show regular lattice fringes in TEM. The silica matrix is amorphous — shows no periodic structure. The task is to label every pixel as 'crystalline Au' or 'amorphous silica', producing a quantitative phase map."
-- The one point to land: this is exactly the task where U-Net excels — the boundary between phases has a specific local texture signature that the encoder learns, and the exact location of the boundary matters for measuring nanoparticle size distributions.
-- Misconception to preempt: "we need thousands of labelled TEM frames to train." In practice, 50–200 carefully labelled frames can train a U-Net for this specific task, especially combined with data augmentation (Week 8).
-- EM anchor: phase fraction measurement (how much Au vs how much silica?) requires pixel-accurate segmentation — a classification-only CNN cannot provide this.
-::::
+![Image E of the same specimen (no labels; not used in training or validation), and the prediction of the U-Net trained on A, C and D.](img/fig_imageE.png){width="80%" fig-alt="An atomic-resolution image and the same image with every predicted column coloured as substrate or film"}
+
+::: {.notes}
+- Image E has no labels, so no score. It is a visual check.
+- The U-Net finds 457 columns: 321 substrate, 136 film. Look at the interface and at the amorphous layer: false film columns in the amorphous layer would be the typical error.
+- A visual check on unlabelled data is useful, but it is not a validation. To make it one, label some of it.
+:::
+
+## The interpolation trap {visibility="uncounted"}
+
+| CNN trained with rotated copies of the stored 16 × 16 patches, tested on image B | accuracy |
+|---|---|
+| test patches as stored (not rotated) | **76.6 %** |
+| test patches rotated by 5° (interpolated) | 97.8 % |
+| test patches rotated by exactly 90° (no interpolation) | 76.9 % |
+| test patches shifted by half a sample (interpolated) | 96.9 % |
+
+::: {.claim}
+Every training patch was interpolated, so every training patch was a little smoother. The CNN learned "smooth = normal".
+:::
+
+::: {.notes}
+- We found this while making the lecture. The augmentation of Week 6 rotated the stored 16 × 16 patch with bilinear interpolation. Every augmented patch is then a little smoother than an untouched one.
+- A CNN with 3 × 3 kernels detects this easily. It learned the class for smooth patches. The untouched test patches are sharper: 76.6 %. Any interpolated test patch, rotated by 5° or shifted by half a sample, is fine: about 97 %.
+- The repair, used everywhere in this lecture: cut each transformed patch directly from the full image (one interpolation for every patch, the same as for the plain ones), and include exact rotations by multiples of 90°.
+- The general lesson: every processing step that the training data get and the test data do not is a possible shortcut. The half-pixel control of the U-Net is the same effect.
+:::
+
+## Residual blocks and normalisation in practice {visibility="uncounted"}
+
+| | plain block | residual block (ResNet) |
+|---|---|---|
+| computes | $\mathbf y=\sigma(W_2\,\sigma(W_1\mathbf x))$ | $\mathbf y=\sigma(\mathbf x+\mathrm{BN}(W_2\,\sigma(\mathrm{BN}(W_1\mathbf x))))$ |
+| gradient to $\mathbf x$ | product of the layer factors | $\mathbf I+$ product: never smaller than the identity path |
+| shape change | – | 1 × 1 convolution on the skip path |
+| our U-Net | 2 × (conv, ReLU) per block, no normalisation | – |
+
+::: {.notes}
+- Batch normalisation in CNNs: the mean and the variance are taken per channel, over the batch and all positions [@ioffe2015batchnorm]. In prediction, running averages: `model.eval()`.
+- For large micrographs and small batches, GroupNorm is the common replacement (Week 6 backup).
+- Our U-Net has no normalisation layers. It is shallow and trains well without; and normalisation would add batch statistics that differ between images.
+- When the number of channels or the resolution changes, the skip path needs a 1 × 1 convolution (with stride) so that x and F(x) have the same shape.
+:::
+
+## Transposed convolution {visibility="uncounted"}
+
+- **What it does:** every input pixel adds a learned $k\times k$ block, scaled by its value, to the output; stride 2 doubles the size.
+- **Our U-Net:** $k=2$, stride 2: the blocks do not overlap; each input pixel becomes one learned 2 × 2 block.
+- **Alternative:** upsample by interpolation (bilinear), then a 3 × 3 convolution.
+- **Trap:** with $k=3$, stride 2 the blocks overlap unevenly: checkerboard patterns in the output.
+
+::: {.notes}
+- The name: it is the transpose of the matrix of a strided convolution. Its gradient is a strided convolution.
+- Our choice k = 2, s = 2 has no overlap, so no checkerboard.
+:::
+
+## Convolutional networks in electron microscopy {visibility="uncounted"}
+
+| task | example |
+|---|---|
+| find and classify atom columns, track defects | Ziatdinov et al. 2017 [@ziatdinov2017deep] |
+| local structure in HRTEM, trained on simulations | Madsen et al. 2018 [@madsen2018deep] |
+| atom segmentation, denoising, a training library | Lin et al. 2021 [@lin2021temimagenet] |
+| defects in STEM images of steels | Roberts et al. 2019 [@roberts2019stemdefects] |
+| microstructure classification with CNN features | DeCost et al. 2017 [@decost2017microstructure] |
+
+::: {.notes}
+- Common pattern: a U-Net or a fully convolutional network, trained on simulated images (where the truth is known) or on a few labelled micrographs, then applied to many images.
+- Training on simulations: the labels are exact, but the simulation must contain the variations of real data (noise, drift, thickness, aberrations). Otherwise the network learns a shortcut of the simulation. Week 13.
+:::
 
 ## References
 
 ::: {#refs}
 :::
-

@@ -112,7 +112,7 @@
 7. Evaluate segmentation with **IoU** $=|A\cap B|/|A\cup B|$ and **Dice** $=2|A\cap B|/(|A|+|B|)=2\mathrm{IoU}/(1+\mathrm{IoU})$; pixel accuracy is misleading under class imbalance (predicting nothing on 9% foreground gives 91% accuracy).
 8. Class imbalance is handled in the loss (soft Dice, weighted BCE, focal loss) and in sampling; validate segmenters by micrograph/specimen/session, never by overlapping tiles of the same image.
 9. Gradient saliency $|\partial z_c/\partial\mathbf{x}|$ (pixel-level sensitivity), Grad-CAM (gradient-weighted last-conv feature maps, coarse regions) and occlusion (model-agnostic probability drop) are local explanations for CNNs.
-10. Explanations diagnose **shortcut learning** that same-distribution test accuracy cannot reveal (shortcut model: 1.00 in-distribution, 0.50 in deployment); they must pass a weight-randomisation sanity check and be confirmed by interventions (occlusion, shifted test sets, retraining).
+10. Explanations diagnose **shortcut learning** that same-distribution test accuracy cannot reveal (lecture example: a U-Net with film IoU 0.69 on a new image falls to 0.23 under a smooth intensity ramp, because it uses the brightness of the region; training with random gain, offset and ramps repairs it); explanations must pass a weight-randomisation sanity check and be confirmed by interventions (occlusion, shifted or transformed test sets with controls, retraining).
 
 ---
 
