@@ -1,4 +1,19 @@
 ---
+# How this deck works
+# - Every <div class="xp" data-xp="NAME"> is an interactive explainer. xp/main.js mounts it when its slide shows.
+# - The widget code is in xp/*.js (no external libraries; the deck runs offline). Test page: xp/dev.html?w=NAME.
+#   The small networks run in the browser (xp/w8-common.js has the forward pass of the patch CNN).
+# - All explainers and figures use real, openly licensed EM data from STEM-Bank-26: the four labelled HAADF-STEM images
+#   of Weeks 5 to 7 (1 934 labelled candidates), and a pool of 86 more images without labels (296 955 candidates).
+#   xp/prep/make_pool.py builds the pool. xp/prep/make_nets.py runs every experiment (PyTorch) and prints every number
+#   that the notes quote. xp/prep/make_figs.py makes img/fig_*.png, img/kpi_*.png and xp/data/*.json from the results.
+# - `data-station="k"` on a slide draws the red-line rail (six stations, xp/redline.js) at the top right.
+# - Timing plan (90 min, 55 slides on the main path): opening 0-5 (3 slides), Few labels 5-16 (7), Augment 16-31 (9),
+#   Transfer 31-42 (7), Simulate 42-53 (7), Self-supervise 53-68 (9), Probe 68-85 (9), wrap-up 85-89 (4).
+#   Guide: an explainer slide 3 min, a derivation 2 min, a figure or table 1.5 min, a checkpoint 2-3 min.
+# - If you are late, skip (each is self-contained and its notes say so): "Augmentation is not new data",
+#   "The recipe: two learning rates, frozen statistics", "Without negatives: MAE and DINO",
+#   "Segment Anything, and its microscopy version". That saves about 6 min. Backup slides after "Continue".
 title: |-
   Data Science for Electron Microscopy<br>
   Week 8: Small data: augmentation, transfer & self-supervision
@@ -9,6 +24,11 @@ author:
   - Institute of Micro- and Nanostructure Research
 bibliography: ref.bib
 csl: custom.csl
+resources:
+  - xp/*.js
+  - xp/*.css
+  - xp/dev.html
+  - xp/data/*.json
 execute:
   eval: false
   echo: true
@@ -19,7 +39,9 @@ format:
     height: 1080
     template-partials:
     - title-slide.html
-    css: custom.css
+    css:
+    - custom.css
+    - xp/xp.css
     theme: custom.scss
     slide-number: c/t
     logo: eclipse_logo_small.png
@@ -29,760 +51,1275 @@ format:
       side: left
       loadIcons: true
     footer: ©Philipp Pelz - FAU Erlangen-Nürnberg - Data Science for Electron Microscopy
+    include-after-body:
+      text: |
+        <script type="module" src="xp/main.js"></script>
 ---
 
-<!-- ===== §0. Recap + roadmap ===== -->
+## Three numbers you will understand today
 
-## Recap: Week 7 and today's question
+::: {.claim}
+Weeks 6 and 7 had 1 354 labelled columns. A new specimen has none, and a person labels a few per minute. Today: what a network can learn from few labels, and where the missing knowledge comes from.
+:::
 
-:::: {.incremental}
-- **Week 7:** CNNs & U-Nets — convolution, VGG → ResNet, U-Net segmentation (IoU/Dice), Grad-CAM and the shortcut-learning demo.
-- A trained CNN is a hierarchical **feature extractor**: the part before the head is a reusable *backbone*.
-- **The uncomfortable reality:** our U-Net needed hundreds of labels and still missed faint particles and fired on an unseen scratch.
-- **Today's question:** 30 labelled TEM frames, thousands of *unlabelled* ones — how do you train a model that generalises?
-::::
+::: {.kpi-row}
+::: {.kpi .fragment}
+[43 → 93 %]{.big}
 
-:::: {.notes}
-- Open by recalling last week's closing slide: "30 labelled TEM images — how do you train a reliable CNN?" Today delivers the toolbox. Last week's two failure cases (missed faint particle, scratch false positive) and the missing rotation equivariance are exactly what augmentation and pretraining address.
-- Answer in one line: physics-respecting augmentation, transfer learning, synthetic data — and self-supervised pretraining / foundation models that learn from the unlabelled mountain.
-- The one point to land: the strategies are not alternatives — they stack. A real EM pipeline might start with a self-supervised or synthetic backbone, augment extensively, and fine-tune on a few real labels.
-- Misconception to preempt: "if CNNs need so many labels, they are useless for EM." Wrong. With today's techniques 20–50 carefully chosen labels are often enough.
-- EM anchor: Ti-6Al-4V SEM cross-section: half a day of sectioning, mounting, grinding, polishing, etching; another hour of expert grain segmentation. That is one labelled image. Meanwhile the same microscope can record thousands of unlabelled frames overnight.
-- Pacing: 2 minutes. Transition: "Here is the map for today."
-::::
+![](img/kpi_rot.png){.kpi-img fig-alt="Two bars for test patches rotated by 45 degrees: 43 percent for a network trained on 1354 labels without augmentation, 93 percent for a network trained on 6 labels with augmentation"}
 
-## Road map and self-study
+[on a scan rotated by 45°: all 1 354 labels without augmentation, and 6 labels with augmentation]{.lbl}
 
-:::: {.columns}
-:::: {.column width="55%"}
-**Road map (≈90 min)**
+[→ Acts 1 + 2 · Few labels, Augment]{.act-tag}
+:::
+::: {.kpi .fragment}
+[96 %]{.big}
 
-1. The small-data reality in EM (3 slides)
-2. Physics-respecting augmentation (5)
-3. Transfer learning & catastrophic forgetting (3)
-4. Synthetic data & the sim-to-real gap (3)
-5. **Self-supervised learning:** SimCLR, MAE, DINO (9)
-6. **Foundation models:** SAM, μSAM (3)
-7. **Using embeddings:** probe vs fine-tune, retrieval (3)
-8. Active learning & the full workflow (2)
-::::
-:::: {.column width="45%"}
-**Self-study:** `notebooks/week08_embeddings_transfer.ipynb`
+![](img/kpi_sim.png){.kpi-img fig-alt="Three bars for networks trained on simulated images only and tested on the real image: clean simulation 90 percent, simulation with the right variation 96 percent, simulation with one feature left out 64 percent"}
 
-- sim-supervised vs **SimCLR** backbone (CPU, no labels)
-- PCA maps + **kNN retrieval**, precision@k
-- scratch vs **linear probe** vs **LP→fine-tune** vs #labels
+[on the real image with 0 real labels: a CNN trained on simulated images only. One feature left out: 64 %.]{.lbl}
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ECLIPSE-Lab/public_presentations/blob/main/data_science_for_em/notebooks/week08_embeddings_transfer.ipynb)
-::::
-::::
+[→ Acts 3 + 4 · Transfer, Simulate]{.act-tag}
+:::
+::: {.kpi .fragment}
+[89 → 96 %]{.big}
 
-:::: {.notes}
-- Orientation only — 1 minute. Point out the three anchors: the augmentation legality gate (materials-specific), the sim-to-real story, and the self-supervised/foundation-model block, the part of the field that moved fastest since 2020.
-- **Timing plan (90 min):**
-  - 0–5: recap, road map, learning outcomes
-  - 5–12: §1 small-data reality — labelled-data gap, shortcuts at N≈50, the four strategies
-  - 12–24: §2 augmentation — invariances, transform table, illegal cases, weld cold-call, joint transform + split-first
-  - 24–31: §3 transfer — why ImageNet transfers, backbone/head decision matrix, catastrophic forgetting
-  - 31–38: §4 synthetic data — label→image, Construction Zone case, sim-to-real gap and fixes
-  - 38–56: §5 self-supervised learning — unlabelled mountain, families, SimCLR, InfoNCE, augmentations = labels, MAE, DINO, comparison, EM case study
-  - 56–62: §6 foundation models — adaptation ladder, SAM, μSAM
-  - 62–69: §7 embeddings — probe vs fine-tune, notebook label-efficiency result, retrieval + diagnostics
-  - 69–74: §8 active learning loop, 30-frame synthesis
-  - 74–84: notebook pointer (2), summary (3), must-know (3), next week (2)
-  - 84–90: slack / questions (6 min)
-- Backup slides after the "Continue" slide (overfitting curve, label-consistency figure, transfer recipe, sim-to-real failure scenario, workflow diagram, validation) are for questions or self-study.
-- Transition: "First, the learning outcomes."
-::::
+![](img/kpi_ssl.png){.kpi-img fig-alt="Two bars for 12 labelled columns: 89 percent for a network trained from scratch, 96 percent for the same network after SimCLR pretraining on 296955 unlabelled candidates"}
 
-## Learning outcomes
+[with 12 labelled columns: a CNN from scratch, and the same CNN after pretraining on 296 955 candidates without labels]{.lbl}
 
-By the end of today you can …
+[→ Acts 5 + 6 · Self-supervise, Probe]{.act-tag}
+:::
+:::
 
-:::: {.incremental}
-1. **Explain** why labelled EM data is scarce and how shortcut learning shows up at $N\approx 50$.
-2. **Design** an augmentation pipeline justified by physical symmetries — and reject illegal transforms.
-3. **Choose** feature extraction, fine-tuning (differential LRs, LP→FT) or training from scratch.
-4. **Describe** SimCLR, MAE and DINO, and how each avoids representation collapse.
-5. **Evaluate** an embedding with a linear probe, kNN retrieval and specimen-grouped validation.
-6. **Assemble** these pieces and active learning into one small-data workflow.
-::::
+::: {.notes}
+- Open with the promise of last week. The last slide of Week 7 said: the U-Net used the brightness of the region, and the repair came from the training data, not from a larger network. And it asked: what if you have only a few labelled images? Today we answer that.
+- Do not explain the numbers now. Say: "By the end you can explain each of them." Come back to them on the summary slide.
+- 43 → 93 %: the patch task of Weeks 6 and 7, three classes, tested on image B. We rotate every test patch by 45°, as a scan rotation does. A CNN trained on all 1 354 labels gets 43.2 %. A CNN trained on six labels, with rotated copies of the six, gets 93.1 %. Six labels and one line of physics beat 1 354 labels. Acts 1 and 2.
+- 96 %: a CNN that never saw a real image. We simulate images with a simple model, where we know the class of every column, and train on them. On the real image B: 96.2 %. With a clean textbook simulation: 89.8 %. With one feature of the real film left out of the simulator: 64.0 %. Act 4; the method to carry weights from one task to another is Act 3.
+- 89 → 96 %: twelve labelled columns. From scratch: 88.8 %. Before that, the same network trains on 296 955 candidates without any label, by comparing two views of each patch: then 95.7 %. Acts 5 and 6.
+- The plot of today: small data is missing knowledge. The knowledge can come from symmetry, from other people's labels, from physics, and from our own unlabelled images. And every number needs a protocol.
+- All numbers of today are measured: xp/prep/make_nets.py runs every experiment; xp/prep/make_figs.py makes the figures from the stored results.
+:::
 
-:::: {.notes}
-- Outcomes 4 and 5 are exam-relevant: expect to write down the InfoNCE loss and explain what a linear probe measures.
-- Transition: "Start with the concrete problem — the materials data bottleneck."
-::::
+## Today's red line: from a handful of labels to a model you can trust
 
-<!-- ===== §1. The small/expensive-data reality ===== -->
+::: {.xp data-xp="redline"}
+:::
 
-## The labelled-data gap: a three-order-of-magnitude problem
+::: {.notes}
+- This is the map of the lecture. Six stations, each one question. The rail at the top right of every slide shows where we are.
+- 1 Few labels: train the CNN of Week 7 on 6, 12, 24 … labels. How good is it, and how much does the result depend on which columns we labelled?
+- 2 Augment: we know changes that do not change the answer: a rotation, a shift, more noise. Show the network changed copies. Which changes are allowed is a question of physics.
+- 3 Transfer: take a network that was trained on another task, for example on 1.28 million photographs. Keep its layers, replace its last layer.
+- 4 Simulate: go from the label to the image. The simulator gives exact labels for free. The price: the gap between simulated and real images.
+- 5 Self-supervise: the microscope gives many images without labels. A pretext task makes the network learn from them: two views of one patch must get similar embeddings.
+- 6 Probe: how do we measure what an embedding is worth? A linear probe, retrieval, and the comparison of all methods against the number of labels.
+- The dashed arrow: no method removes the need for labels completely. Every one needs a few labels for an honest test on a new image.
+- Learning outcomes (one per station): (1) describe the label-efficiency experiment and read its curve and spread; (2) decide for a given specimen and label which augmentations are allowed, and place the augmentation after the split; (3) set up a linear probe and a fine-tuning with two learning rates, and choose between them; (4) explain why simulated labels are exact, what the sim-to-real gap is, and how to design the variation of a simulator; (5) write the contrastive loss, compute its chance level, explain collapse and what prevents it; (6) compute precision@k, state a protocol with every number, and name the baselines of an honest report.
+:::
 
-![Labelled images per domain: ImageNet 14 M (crowdsourced, seconds each), medical imaging ~10⁴ (radiologists), materials EM 50–500 (hours of expert time each) [@holm2020overview; @sandfeld_materials_data_science].](img/labeled_data_gap.png){width="70%"}
+## Four images with labels, 86 without
 
-:::: {.notes}
-- Walk through the three bars. Materials science sits three orders of magnitude below where ResNet-50 (25 million parameters) was designed to operate.
-- The one point to land: the bottleneck is not pixels — a 4D-STEM dataset is hundreds of GB of raw frames. The bottleneck is *expert annotation time*. Raw data is abundant; labelled data is scarce.
-- Why labels cost so much (formerly its own slide — say it, don't show it): (1) acquisition cost — rationed beamtime, €3–8 M aberration-corrected TEMs; (2) expert annotation time — hours per SEM image, crystallographic expertise for HAADF defects; (3) reproducibility — a Zeiss and an FEI SEM give different contrast, so pooling silently introduces a *domain shift* (the Week 4 GroupKFold lesson at instrument level); (4) unique specimens — an AM turbine cross-section cannot be re-imaged. They compound.
-- Rule of thumb: 50–500 labelled images per task; ResNet-50 at 500 images = 50 000 parameters per image.
-- EM anchor: prior-β grain segmentation in titanium: half a day of preparation + one hour of annotation = one labelled image. EELS chemical-state labelling of a defect map takes hours per image.
-- Transition: "The consequence for a naive deep-learning approach: overfitting."
-::::
+![Left: the four labelled images of Weeks 5 to 7 (A, C, D for training, B for the test; 1 934 labelled candidates). Right: 86 more HAADF-STEM images of the same oxide film on three substrates, which nobody labelled. Data: STEM-Bank-26 [@hollyer2026stembank].](img/fig_pool.png){width="100%" fig-alt="Left: four atomic-resolution images with coloured dots on the labelled columns. Right: a grid of 86 small atomic-resolution images with coloured frames for three specimens: 36 on lanthanum aluminate, 19 on gadolinium scandate, 31 on LSAT"}
 
-## Overfitting at $N\approx 50$: the model learns shortcuts
+::: {.claim}
+1 934 candidates have a label; 296 955 do not: *154 : 1*. The microscope makes images much faster than a person makes labels. This ratio is the normal case.
+:::
 
-:::: {.incremental}
-- ResNet-50 on 50 images: ~500 000 parameters per image — enough to fit any labelling, including noise.
-- **What it memorises instead of microstructure:** detector vignetting, session contrast, the scale-bar corner.
-- **Symptom:** a train–val gap (99 % train, 55 % test), not a high training loss.
-- **Diagnose:** Grad-CAM (Week 7) lighting up corners or the scale bar; specimen-grouped validation.
-- **Hygiene rule:** **split by specimen first, then augment** — the training set only.
-::::
+::: {.notes}
+- Purpose: the data of today. Two sets: a small one with labels, a large one without.
+- Left: the four images of Weeks 5 to 7. An Sr-Fe-oxide film on a LaAlO₃ substrate, with an amorphous layer on top; HAADF-STEM; all on one grid of 20 pm. The column finder of Week 5 gives the candidates; a person gave 1 934 of them a class: substrate column, film column, or no column. Images A, C and D are the training set: 1 354 candidates. Image B is the test set: 580.
+- Right: the same public data set, STEM-Bank-26, licence CC BY 4.0, has many more images from the same laboratory: the same film on three substrates. 36 images on LaAlO₃, 19 on GdScO₃, 31 on LSAT. We took every image with a suitable field of view, put it on the 20 pm grid and ran the same column finder: 296 955 candidates on 37 776 nm². The labelled images cover 341 nm².
+- Nobody labelled the pool. It contains other magnifications, other thicknesses, other zone axes, images out of focus, images with damage. It is what a hard disk of a microscope looks like.
+- The four labelled images are not in the pool.
+- How long would it take to label the pool? At two seconds per candidate: 165 hours. Nobody does this. So the question of the day: what can we do with the 1 934, with fewer, and with the 296 955?
+- Ask: "How many images are on the disk of your microscope, and how many of them have a label of any kind?"
+- The one point to land: labels are the scarce resource in microscopy, not images.
+:::
 
-:::: {.notes}
-- The shortcut-learning framing: the model is not "confused" — it correctly learns the most predictive feature in the training set, which happens to be a spurious correlation.
-- The training/validation loss curve (backup slide "Small data → fast overfitting") shows the classic picture: training loss falls monotonically, validation loss turns upward around epoch 40.
-- Misconception to preempt: "I can fix overfitting by training longer." No — longer makes it worse. The fixes are more labels, augmentation, transfer, synthetic or self-supervised pretraining: today's topic.
-- EM war story: a weld-defect classifier hit 99 % training / 58 % test. Grad-CAM showed it had learned the SEM vignetting pattern that correlated with the imaging session of the good welds. Fix: brightness augmentation + grouped cross-validation.
-- Split-first, augment-second: with five specimens × 10 crops, a random 40/10 crop split puts every specimen on both sides and the model learns specimen identity. Right: 3 specimens / 2 specimens, then augment the 30 training crops. Group-based splits give lower and noisier numbers — that honest number beats a leaked one.
-- Transition: "Four strategies attack this problem."
-::::
+<!-- ===== Act 1. Few labels ===== -->
 
-## The small-data survival kit: four strategies
+## {.act}
 
-:::: {.incremental}
-1. **Augmentation:** physically plausible transforms multiply the effective training set.
-2. **Transfer learning:** start from a pretrained backbone (ImageNet); adapt only the last layers.
-3. **Synthetic data:** simulate images from known structures — perfect labels at zero annotation cost.
-4. **Self-supervised pretraining / foundation models:** learn from *unlabelled* in-domain images, or start from DINOv2 / SAM.
-- **They stack:** pretrained backbone → augmentation throughout → fine-tune on few real labels.
-::::
+::: {.act-kicker}
+Act 1 · Few labels
+:::
+::: {.act-question}
+How many labels does a network need?
+:::
+::: {.xp data-xp="redline" data-focus="1"}
+:::
 
-:::: {.notes}
-- Frame the four as independent angles: augmentation makes the most of the data you have; transfer imports features learned elsewhere; synthetic data provides free labels; self-supervision extracts features from unlabelled in-domain data. Together they can reduce the real label count from 500 to 20–50.
-- The one point to land: "which one is best" is the wrong question. The exam expects the stacked pipeline, not a menu pick.
-- Transition: "Start with augmentation — the cheapest lever."
-::::
+## The experiment of today: N labels, ten draws {data-station="1"}
 
-<!-- ===== §2. Data augmentation ===== -->
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **The task** of Weeks 6 and 7: a patch of 16 × 16 samples (0.96 nm) around a candidate → *substrate column*, *film column* or *no column*.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Pretend** that only $N$ of the 1 354 candidates of images A, C, D have a label: $N/3$ per class.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Draw** the $N$ at random, **10 times**. Train each time. Test on all 580 candidates of image B.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Report** the mean ± standard deviation over the draws. "Always substrate" gets 53.6 %.
+:::
+:::
 
-## Augmentation: encoding physical invariances
+::: {.claim}
+Every curve of today has this x-axis: the *number of labelled columns*. Every number of today is measured on image B, which no method sees in training.
+:::
 
-![Six views of the SAME synthetic grain layout: original, 90° rotation, horizontal flip, brightness jitter, Poisson noise (all valid for equiaxed grains) and vertical flip (invalid if a surface gradient exists).](img/augmentation_examples.png){width="80%"}
+::: {.notes}
+- Purpose: fix the protocol once. All figures of today use it, so the students must know what a point on a curve means.
+- Step 1: nothing new. The patch classifier of Week 7: a small CNN with three convolutional layers and global average pooling. Today it has 16, 32 and 64 channels: 23 491 weights. With all labels Week 7 reached 97 %.
+- Step 2: we have 1 354 labelled candidates in the three training images. We hide most labels and keep N: 6, 12, 24, 48, 96, 192, 384, or all. A third per class: N = 6 means two substrate columns, two film columns and two noise maxima. This is what a person can label in one minute.
+- Step 3: which six? It matters. So we draw ten times, with ten different seeds, and train ten networks. The spread of the ten results is part of the answer.
+- Step 4: the test set never changes: all 580 labelled candidates of image B. Image B is a different image of the same specimen. No method of today sees its labels. Remember the floor: 311 of the 580 are substrate columns; the constant answer "substrate" gets 53.6 %.
+- Why not 0 labels? Act 4 does that, with a simulator.
+- A remark for the careful students: we tuned nothing on image B. The network, the 600 training steps and the learning rate are fixed for all N. In a real project with six labels you cannot tune anything: there is no validation set to tune on. This is a hidden cost of small data.
+- The one point to land: "accuracy with N labels" is a distribution, not a number. Ask for the spread.
+:::
 
-**Every augmentation is a claim that the physics has that symmetry.**
+## A CNN from scratch against the number of labels {data-station="1"}
 
-:::: {.notes}
-- Augmentation is not just multiplying data — it encodes a claim that the physics has a particular invariance. A rotation augmentation says "a grain boundary looks the same at any angle." True for equiaxed grains; false for directionally solidified columnar grains, where orientation is a physical signal.
-- The one point to land: "before adding any transform, ask: would this produce a physically plausible image with the same label? If not, it is label noise you injected by hand."
-- Misconception to preempt: "more augmentation is always safer." Wrong. A wrong augmentation injects false invariances. Ablate augmentations one at a time if performance is unexpectedly poor.
-- Transition: "What each transform encodes, and when it breaks."
-::::
+![Left: the patch CNN (23 491 weights), trained from random weights on $N$ labelled columns. Red: accuracy on image B; dots: the ten draws; band: ± one standard deviation. Dashed: accuracy on the $N$ training columns. Right: the ten draws for $N=6$.](img/fig_scratch.png){width="100%" fig-alt="Left: a curve of test accuracy that rises from 86 percent at 6 labels to 98 percent at 1354 labels, with a wide band at few labels; the training accuracy is a flat line at 100 percent. Right: ten bars for ten draws of six labels, from 69 to 93 percent."}
 
-## What each transform encodes — and when it is illegal
+::: {.claim}
+6 labels: *86 ± 7 %*, between 69 and 93 %. All 1 354 labels: *97.6 %*. The training accuracy is 100 % for every $N$: it tells you nothing.
+:::
 
-| Transform | Physical claim / simulates | Illegal when … |
+::: {.notes}
+- Purpose: the baseline of the lecture. Everything else is compared with this red curve.
+- Read the red curve. 6 labels: 85.9 ± 6.7 %. 12: 88.8 ± 5.6 %. 24: 91.7 ± 4.3 %. 48: 95.1 ± 2.2 %. 96: 94.7 %. 192: 96.4 %. 384: 96.5 %. All 1 354: 97.6 ± 0.8 %.
+- First surprise for most people: six labels already give 86 %. The task is easy and the network is small. Do not believe the folklore that deep learning always needs thousands of labels. Measure.
+- But count the errors, not the hits. 14 % wrong against 2.4 % wrong: six times more errors with six labels. For a strain map or a count of film columns this is the difference between a result and no result.
+- The right panel: the ten draws for N = 6, sorted. From 69.0 % to 92.8 %. Same network, same code, same number of labels. The person who labels the six "wrong" columns gets 69 %, and cannot know it: with six labels there is no validation set.
+- The dashed line: the accuracy on the labelled columns themselves. 100 % for every N up to 384; 99.8 % with all labels. A network with 23 491 weights memorises six patches at once. The gap between the dashed and the red line is the overfitting of Week 4. The training score cannot warn you.
+- The curve flattens: from 192 to 1 354 labels, seven times the work, the gain is 1.2 points. Labels have a falling return.
+- For comparison, not in the figure: a logistic regression on the 256 pixel values gets 80.4 % with 6 labels and 93.6 % with all. The CNN is better at every N: its architecture already is prior knowledge (Week 7).
+- Ask: "You have 6 labels and 86 %. What do you do next: label 6 more, or something else?" Keep the answers; the rest of the lecture is the "something else".
+- The one point to land: few labels cost accuracy, and they cost certainty about the accuracy.
+:::
+
+## How few are six labels? {data-station="1"}
+
+::: {.xp data-xp="labels"}
+:::
+
+::: {.notes}
+- Purpose: make the numbers of the last slide concrete: see the six labels, and see where the errors are.
+- The setting. Middle: the three training images with the labelled columns of one draw, in the class colours: blue substrate, orange film, violet no column. Left: the test image B; each candidate is green when the network is right and red when it is wrong. Right: the curve of the last slide with the ten draws.
+- Demo, step 1: N = 6, from scratch. Point at the six dots in the middle: this is all the network knows about the specimen. Then the left image. This draw gets 92.1 %: 46 red dots. Read the readout: no error in the substrate, 22 of 218 film columns wrong, 24 of the 51 "no column" candidates wrong. The errors are not spread evenly: 19 of the 46 lie within 0.5 nm of an interface, where only a fifth of the candidates are.
+- Demo, step 2: move the slider to 12, 24, 48. Ask before each step: "More or fewer red dots?" This one draw gives 95.7 %, 94.8 %, 94.5 %: it does not rise step by step. One run is noisy. This is why the chart on the right shows ten draws and a band.
+- Demo, step 3: N = all. 97.6 %; 14 red dots stay, 10 of them in the "no column" class. More labels of the same kind do not remove them. Some of these labels are uncertain themselves (Week 6).
+- Demo, step 4: back to N = 6 and switch the method to "+ augmentation". Same six labels: 38 errors instead of 46 in this draw. One draw proves little; look at the band in the chart. That is Act 2.
+- The buttons "SimCLR + probe" and "random CNN + probe" belong to Act 6. Leave them for now; the ladder slide comes back to them.
+- The one point to land: six labels are six patches. The network must guess everything that the six do not show.
+:::
+
+## What more labels do not buy {data-station="1"}
+
+![The same networks as before, trained without augmentation on $N$ labelled columns. Tested on the candidates of image B as recorded, and after three changes that do not change any class: each patch cut at 45°, an intensity ramp over each patch, more noise.](img/fig_blind.png){width="78%" fig-alt="Four curves against the number of labels. The curve for patches as recorded rises from 86 to 98 percent. The curves for an intensity ramp and for more noise lie between 77 and 93 percent. The curve for patches rotated by 45 degrees stays between 30 and 50 percent for every number of labels, below the level of always the largest class."}
+
+::: {.claim}
+Rotate the scan by 45°: *43 %* with all 1 354 labels. A label buys accuracy on data like the training data. It does not buy what the training data never showed.
+:::
+
+::: {.notes}
+- Purpose: the second axis of the lecture. Besides "how many labels" there is "how far from the training data".
+- The grey curve is the curve of the last slides: test patches as recorded.
+- Red: we cut every test patch at an angle of 45°. This is what you get when you turn the scan rotation knob of the microscope. Every column is still the same column. The accuracy: 29.6 % with 6 labels, 36.7 % with 48, 43.2 % with all 1 354. Below "always substrate" at 53.6 %. More labels do not help at all, because all four images were recorded with the same scan direction. No label shows a rotated lattice.
+- Orange: an intensity ramp over each patch, as a thickness wedge gives it; the test of Week 7. 79.1 % with 6 labels, 84.6 % with 48, 93.1 % with all.
+- Blue: more noise, 0.3 standard deviations of the patch; a shorter dwell time. 80.5 %, 80.7 %, 88.6 %.
+- So the "97.6 %" of the last slide is true for one microscope setting. Week 7 called this a shortcut: the network uses whatever separates the classes in the training images, and the lattice direction is one such thing.
+- Two ways out. Record and label images at many scan rotations, thicknesses and doses: expensive. Or tell the network what we know: a rotated column is the same column. The second way costs nothing. It is the next act.
+- Ask: "Which of these three changes would happen in your own experiment between Monday and Tuesday?" All three.
+- The one point to land: more labels of the same kind make the network better at the same kind of data, and nothing else.
+:::
+
+## Four sources of knowledge that are not labels {data-station="1"}
+
+| source | what we know | how the network gets it | act |
+|---|---|---|---|
+| **symmetry** | a rotated, shifted or noisier patch is the same column | augmentation | 2 |
+| **other people's labels** | edges and spots look alike in all images | transfer from a pretrained network | 3 |
+| **physics** | how an image forms from a structure | training on simulated images | 4 |
+| **our own images** | 296 955 candidates without labels | self-supervision | 5 |
+
+::: {.claim}
+Small data is a problem of *missing knowledge*, not of missing images. Each act adds knowledge from a different source, and Act 6 measures what it was worth.
+:::
+
+::: {.notes}
+- Purpose: the plan of the next 60 minutes on one slide.
+- Six labels cannot define the task. Something else must. The four rows are the four things that we know without labelling anything.
+- Row 1, symmetry: we know which changes of an image do not change the answer. We show the network changed copies. Cost: a few lines of code.
+- Row 2, other people's labels: a network trained on 1.28 million labelled photographs has learned filters for edges, spots and textures. We take its weights. Cost: a download.
+- Row 3, physics: we can compute an image from a structure. Then the label is known by construction. Cost: a simulator that is realistic in the right way.
+- Row 4, our own images: the microscope gives images without end. They have no labels, but they have structure. Cost: compute.
+- The rows are not exclusive. A real project uses several: pretrain on your own images, add augmentation, add a few simulated cases, fine-tune with the few labels.
+- Connection to Week 4: all four are forms of a prior. They reduce the variance of the model by adding assumptions. When the assumption is wrong, they add bias. Each act shows one case where the assumption is wrong.
+- The one point to land: before you label more, ask what you already know.
+:::
+
+## Checkpoint: few labels {data-station="1"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. With 6 labels the training accuracy is 100 % and the test accuracy 86 %. What do you call the difference, and what does the 100 % tell you? [→ The **generalisation gap** (overfitting). The 100 % tells you nothing: 23 491 weights memorise 6 patches.]{.fragment}
+2. Ten draws of 6 labels give 69 % to 93 %. You have one draw and no other labels. How do you estimate your accuracy? [→ You **cannot**, without labelled data that the training did not use. Label a small test set *first*, from another image.]{.fragment}
+3. From 192 to 1 354 labels the accuracy rises from 96.4 % to 97.6 %. Is it worth it? [→ It depends on the **cost of an error**: the errors fall from 3.6 % to 2.4 %, by a third, for seven times the labels.]{.fragment}
+4. All training images have the same scan rotation. Name a test that the test image cannot do for you. [→ A **rotated** scan: the test image has the same rotation. You must make the test yourself (Week 7: intervention).]{.fragment}
+
+::: {.notes}
+- Procedure: show the cases, give two minutes, then reveal the answers one by one. Ask one pair for each case.
+- Case 1: Week 4. A model with more parameters than data points can fit anything. The training score is a test of the optimiser, not of the model.
+- Case 2: the uncomfortable answer. People with small data often skip the test set, "because we need every label for training". Then nobody knows how good the model is. A few labels on a separate image are worth more as a test than as training data.
+- Case 3: there is no general answer. Ask what the result is used for. For counting unit cells, 2.4 % wrong is fine. For a map of single point defects, both numbers are too large.
+- Case 4: the bridge to Act 2 and back to Week 7. A test set drawn from the same distribution as the training set cannot show a shortcut that both share.
+- Timing: 2 to 3 minutes.
+:::
+
+<!-- ===== Act 2. Augment ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 2 · Augment
+:::
+::: {.act-question}
+Which changes keep the label?
+:::
+::: {.xp data-xp="redline" data-focus="2"}
+:::
+
+## An augmentation is a claim about the physics {data-station="2"}
+
+![One patch of image B (a film column, 0.96 nm wide) and eight changed copies. Green: changes that a real experiment makes without changing what the column is. Red: changes that give an image which this experiment cannot record.](img/fig_augs.png){width="100%" fig-alt="Nine small image patches in a row: the patch as recorded; then rotated by 30 degrees, mirrored, shifted by 60 picometres, with an intensity ramp, with noise, all framed in green; then zoomed by 1.5, with inverted contrast, and strongly blurred, framed in red"}
+
+::: {.claim}
+*Data augmentation:* train on changed copies of the labelled patches, with the same label. Each change says: "this does not matter for the answer". That sentence is physics, and it can be wrong.
+:::
+
+::: {.notes}
+- Purpose: define augmentation as a statement about invariance, and connect each change with an experimental cause.
+- The method in one sentence: at every training step, change each patch at random and keep its label. The network never sees the same input twice. It cannot memorise six patches any more; it must learn what all their copies have in common.
+- The green group, with the knob of the microscope that makes each change. Rotation: the scan rotation. Mirror: the scan direction, or a specimen that is loaded the other way round. Shift by 60 pm: the column finder is not exact, and the specimen drifts. Intensity ramp: a thickness wedge or contamination; Week 7. Noise: the dwell time; Week 2.
+- For each green change we claim: a film column stays a film column. This is a claim about *this task*.
+- The red group. Zoom by 1.5: all images are on one calibrated grid of 20 pm. A lattice that is 1.5 times larger is a different crystal, not this one at another magnification. Inverted contrast: in HAADF a column is bright. Dark columns on a bright background are a different imaging mode. Blur of 180 pm: a probe three times larger. The columns of the film sublattice merge: the information that separates film from substrate is gone.
+- The word "here" is important. Zoom is allowed when your images come at many uncalibrated magnifications. Inversion can be allowed when you mix bright-field and dark-field data. The list is not universal.
+- Ask: "Which green change is not allowed for an image of a chiral molecule?" The mirror.
+- The one point to land: an augmentation is prior knowledge written as code; check it like any other physical statement.
+:::
+
+## Change the patch, watch four networks {data-station="2"}
+
+::: {.xp data-xp="augment"}
+:::
+
+::: {.notes}
+- Purpose: the students see invariance and its absence, on single patches and on the whole test image.
+- The setting. Left: image B; click a candidate. Middle: its patch as recorded and after your change. Right: four networks, each trained on the same 48 labelled columns, with different augmentations: none; the five green changes; zoom only; contrast inversion only. For each: the class probabilities for the changed patch, and the accuracy on all 580 test patches under the same change.
+- Demo, step 1: no change. All four networks are right on almost all patches: 97.2 %, 98.8 %, 98.1 %, 97.8 %. On the standard test they are equal.
+- Demo, step 2: turn the rotation slider slowly. At 15° nothing happens. At 30° the first network, trained without augmentation, changes its answer: 36 % on the 580 rotated patches; at 45° 43 %. The second row, trained with rotations: 94 %. The patch shows the same column all the time.
+- Demo, step 3: go on to 90°. Ask first: "What happens at 90°?" The lattice is square; after 90° it looks the same again, and the first network is back at 98 %. It has learned the lattice direction of the training images, not the column. At 180° it gets only 75 %: the bright substrate is now on the other side. A second shortcut.
+- Demo, step 4: reset. Zoom to 1.4. Now the *second* network fails: 62 %. It never saw a zoom. The first network still gets 93 %, the zoom network 97 %. Then zoom to 0.85, a lattice that is 15 % smaller: the second network falls to 12 %. A network that became blind to direction leans on distances, and a zoom changes distances.
+- Demo, step 5: reset; intensity ramp to 1. First network 75 %, second 96 %. Then switch the contrast inversion on: three networks fall to 9 %. They call every candidate "no column"; 8.8 % of the candidates are that. Only the network that saw inverted patches stays at 98 %.
+- Demo, step 6: reset; noise to 0.6. All four networks fall below 16 %: they say "no column". At this noise level the patch is a noise maximum. No augmentation helps when the information is gone.
+- The buttons under the sliders set the cases of the demo with one click: "rotate 45°", "zoom × 1.4", "ramp 1", "invert", "reset".
+- Let the students ask for changes and predict the result before you move the slider.
+- The one point to land: a network is invariant to what it saw during training, and to nothing else. The standard test score shows none of this.
+:::
+
+## Six labels with augmentation beat 1 354 without {data-station="2"}
+
+![The four tests of Act 1, for networks trained without augmentation (left) and with the five allowed augmentations (right). Mean and standard deviation over 10 draws of the labelled columns.](img/fig_augmented.png){width="100%" fig-alt="Two panels with four curves each against the number of labels. Left, without augmentation: the curve for rotated test patches stays between 30 and 50 percent. Right, with augmentation: all four curves lie between 88 and 97 percent for every number of labels."}
+
+::: {.claim}
+Test patches rotated by 45°: *93 %* with 6 labels and augmentation, *43 %* with 1 354 labels and none. On the patches as recorded: 90 % against 86 % with 6 labels.
+:::
+
+::: {.notes}
+- Purpose: the quantitative result of augmentation, on both axes: fewer labels, and robustness.
+- Left: the figure of Act 1. Right: the same experiment, the same labels, the same 600 steps, but each training patch gets a random rotation, mirror, shift, intensity ramp and noise.
+- The red curve, rotated test patches: from 30 to 50 % on the left; 93.1 % with 6 labels and 96.7 % with all on the right. Six labels and one line of physics beat 1 354 labels.
+- Orange, intensity ramp: with 48 labels 84.6 % → 94.4 %. Blue, noise: 80.7 % → 88.9 %.
+- Grey, the test patches as recorded: 85.9 → 89.9 % with 6 labels; 88.8 → 93.0 % with 12; 91.7 → 94.5 % with 24. From 48 labels on the two are equal within the spread: 95.1 and 95.9 %; with all labels 97.6 and 97.2 %.
+- So on the standard test, augmentation is worth about a factor of two in labels when labels are few, and nothing when they are many. Its large effect is on the data that the test set does not contain.
+- A detail that confuses people: with augmentation the accuracy on the *training* columns falls, from 100 % to 92 % with all labels. The network can no longer memorise. A lower training score with an equal or better test score is the signature of a regulariser (Week 4).
+- Cost: nothing at test time, a longer training. Week 7 trained the augmented U-Net four times longer.
+- The one point to land: augmentation does not replace labels on the test you have; it buys the tests you do not have.
+:::
+
+## An augmentation buys the invariance that it shows {data-station="2"}
+
+![Networks trained on 48 labelled columns with one augmentation each. Tested on image B as recorded, rotated by 45°, and with an intensity ramp. Dashed: no augmentation. Mean and standard deviation over 10 draws.](img/fig_ablation.png){width="100%" fig-alt="Three panels of horizontal bars for ten augmentations. On the test patches as recorded all bars are between 94 and 97 percent, except strong blur at 90 percent. On rotated patches only rotation and all five reach 95 percent; the others are between 20 and 51 percent. With an intensity ramp, mirror, ramp, all five and contrast inversion reach more than 92 percent; zoom falls to 76 and strong blur to 51 percent."}
+
+::: {.claim}
+On the standard test every bar is at 95 %, right or wrong. Only the *targeted* tests tell the augmentations apart. A wrong augmentation is often silent.
+:::
+
+::: {.notes}
+- Purpose: take the set of five apart, and look at the three red ones.
+- Left panel, the test patches as recorded: none 95.3 %, and everything else between 94.4 and 96.7 %, inside the spread of the draws. One exception: the strong blur, 89.5 %.
+- Middle panel, rotated by 45°: none 36 %. Rotation 95 %. All five 95 %. Mirror, shift, ramp, noise: 34 to 51 %. Only the rotation buys the rotation.
+- Right panel, intensity ramp: none 85 %. The ramp augmentation 93 %. The mirror 94 %: a surprise. In all training images the bright substrate is on the left. A mirror removes "brighter towards the left" as a cue, and the test ramp runs from left to right. The mirror attacked the same shortcut from another side.
+- Now the red rows. Zoom: 95.7 % on the standard test. Nothing tells you that it is a wrong claim. But it buys nothing, and with a ramp the network falls to 76 %, below no augmentation. Contrast inversion: 94.4 %; it even helps against the ramp, 92 %, because the network can no longer use the sign of the contrast. Strong blur: it destroys the feature that separates film from substrate, and every test shows it: 90 %, 20 %, 51 %.
+- So the three red changes behave differently: one is useless and costs robustness, one is unphysical but harmless here, one is harmful. "Not allowed by the physics" is not the same as "lowers my score". The score cannot make this decision for you.
+- With all labels the picture is the same: rotation 97.0 % on rotated patches against 41 % without; strong blur 91.7 % on the standard test.
+- Ask: "You want robustness against drift distortion. Which test do you build, and which augmentation?" A sheared copy of the test image, and a shear augmentation.
+- The one point to land: for every augmentation, build the matching test. The standard test is blind to both the benefit and the damage.
+:::
+
+## Allowed or not: the specimen and the label decide {data-station="2"}
+
+| change | allowed when … | not allowed when … |
 |---|---|---|
-| Flip | mirror symmetry | feature has polarity (weld cap vs root, DS column) |
-| Rotation | rotational symmetry | orientation is the signal (columnar grains, EBSD) |
-| Crop / zoom | translation / scale invariance | grain size or lattice spacing is the label |
-| Elastic warp | drift, sample warping | metric labels (size, aspect ratio) |
-| Brightness / gamma | session / detector variation | intensity is quantitative (EELS, Z-contrast) |
-| Poisson noise, blur | low dose, defocus, drift | rarely — the physically correct noise model |
-| Scratches, contamination | preparation artefacts | artefact *is* the target |
+| rotation | the label does not depend on direction: column type, phase | direction *is* the label: orientation maps (EBSD, IPF colours), strain direction |
+| mirror | as for rotation | the structure is chiral; a directional process (solidification, a weld) along its axis |
+| zoom | the magnification varies and is not calibrated | a length is the label or separates the classes: lattice spacing, grain size |
+| gain, offset, ramp | the contrast is qualitative; thickness and dose vary | the intensity is quantitative: Z-contrast, EELS, atom counting |
+| noise | at the level and of the kind of the detector (Week 2) | it hides the feature |
+| blur | within the range of your probe sizes | it removes what separates the classes |
 
-:::: {.notes}
-- Geometric transforms are claims about symmetries; intensity transforms are generally safer but the physics gate still applies when the label is intensity-calibrated.
-- Poisson noise is the materials-literate distinction: generic CV adds Gaussian noise; in EM the correct noise is Poisson — signal-dependent, worst at low dose. A model augmented with realistic Poisson noise transfers to low-dose acquisition. Gaussian noise simulates readout noise and is also fine for structural labels.
-- Blur forces the model to rely on topology rather than fine texture — exactly why synthetic grain detectors transfer.
-- Synthetic scratches / contamination spots are the fix for last week's scratch false positive: show the network artefacts during training so it learns they are not particles.
-- Elastic warp on a grain-size regression task: the labels now refer to distorted grains. Symptom: worse on real images than the training curves predict.
-- EM anchor for intensity: a carbon-contamination detector trained with brightness jitter ignores the subtle intensity change that is the only signal of contamination onset.
-- Transition: "Three illegal cases you will meet in practice."
-::::
+::: {.claim}
+For a segmentation: the *same* geometric change for image and mask; intensity changes for the image only.
+:::
 
-## Physically-invalid augmentations: the materials gate
+::: {.notes}
+- Purpose: a table to take home. The rule is always the same question: does the change keep the label true?
+- Rotation. Our case: allowed. An orientation map is the opposite case: the colour of a pixel encodes the crystal direction in the specimen frame. Rotate the picture and the colours are wrong. The label must turn with the image, or the augmentation is forbidden.
+- Mirror. A mirror turns a left-handed structure into a right-handed one. For a weld or a directionally solidified alloy, a flip along the growth direction gives a microstructure that cannot form.
+- Zoom. Many microstructure data sets are classified by size: fine or coarse grains. A random zoom then changes the true class and keeps the old label: you train on wrong labels.
+- Intensity. In quantitative HAADF the intensity counts atoms; in EELS it is a concentration. A random gain destroys the quantity that you want to measure. For our qualitative task it is allowed, and it is the repair of Week 7.
+- Noise: add the noise that the detector makes. For counting detectors that is Poisson noise, which depends on the signal; Gaussian noise of a fixed size is a different physics (Week 2).
+- The claim at the bottom: a classic bug. If you rotate the image and not the mask, the labels point to the wrong pixels. Libraries apply the geometry to both when you pass both. An intensity change of a mask makes no sense: its values are class numbers.
+- There are more augmentations for microscopy: scan distortions, line jumps, probe-shape changes, a different detector. The table is the pattern, not the complete list.
+- The one point to land: no augmentation is safe by default. The same change is right for one label and wrong for another.
+:::
 
-![Illegal augmentations: rotating an EBSD/IPF map (colour encodes orientation), vertically flipping directional solidification (the thermal gradient is real), intensity jitter on an EELS map (intensity encodes composition). An equiaxed polycrystal allows all of them.](img/illegal_augmentations.png){width="80%"}
+## Split first, then augment {data-station="2"}
 
-:::: {.notes}
-- This is the materials-specific key concept of the section — spend time here.
-  1. EBSD rotation: the IPF colour IS the crystallographic orientation relative to the sample frame. Rotating the image without the colour key gives a pixel that says "30°" where the crystal is at "120°". A labelling error with perfect data fidelity.
-  2. Directional-solidification vertical flip: top and bottom of a DS column differ (segregation, dendrite morphology). A flip swaps them.
-  3. EELS jitter: if the label is "42 % Fe", ±20 % intensity jitter teaches a wrong intensity-to-composition map.
-  4. Zoom/rescale when grain size or lattice spacing is the label (returns in SSL today).
-- The one point to land: augmentation legality is a domain-knowledge decision. Ask a materials scientist, not a CV tutorial.
-- Transition: "Apply the gate yourself — a cold-call scenario."
-::::
-
-## Augmentation scenario: a laser-welded joint
-
-:::: {.incremental}
-- **Scenario:** 50 SEM images of a laser-welded joint, bead running left-to-right. Task: classify weld quality (good/defective).
-- **Horizontal flip:** valid — the weld is approximately mirror-symmetric about its centreline.
-- **Vertical flip:** invalid — top surface (cap bead, undercut) ≠ root (penetration, lack of fusion).
-- **90° rotation:** invalid — bead direction is physically defined (travel direction, gravity during solidification).
-- **Brightness jitter, Gaussian noise:** valid — quality is a structural judgement, not an absolute-intensity measurement.
-- **The meta-point:** every verdict came from physics, not from a CV default.
-::::
-
-:::: {.notes}
-- Run as a cold-call: ask for each transform before revealing the verdict and the physical reason.
-- A strong exam answer cites the physical reason, not just the verdict: "vertical flip is invalid because the cap differs from the root" passes; "vertical flip is invalid" does not.
-- Misconception: "horizontal flip is always safe." Only here because of the symmetry; the rule is task-dependent, not image-dependent.
-- Transition: "Now the implementation: one transform for image and mask, and the split order."
-::::
-
-## Implementation: joint transforms, on the fly, after the split
-
+::: {.columns}
+::: {.column width="52%"}
 ```python
-import albumentations as A
-transform = A.Compose([A.HorizontalFlip(p=0.5), A.RandomRotate90(p=0.5),
-                       A.GaussNoise(p=0.3), A.RandomBrightnessContrast(p=0.3)])
-out = transform(image=image, mask=mask)   # ONE call: same random draw for both
+# WRONG: copies of one column on both sides
+X_aug, y_aug = augment(X, y, copies=20)
+X_tr, X_va, y_tr, y_va = split(X_aug, y_aug)
+
+# RIGHT: split by column (better: by image),
+# then augment the training part only
+X_tr, X_va, y_tr, y_va = split(X, y)
+X_tr, y_tr = augment(X_tr, y_tr, copies=20)
 ```
 
-:::: {.incremental}
-- **Label consistency:** image and mask get the *same* sampled transform. Two separate calls → misaligned masks, IoU plateaus.
-- **On the fly:** a new random transform every batch — the network never sees the same pixels twice.
-- **Split by specimen first, then augment the training set only.**
-::::
+::: {.claim}
+A validation patch must not have a sibling in the training set.
+:::
+:::
+::: {.column width="48%"}
+![48 labelled columns, 20 augmented copies of each. Validation score and accuracy on image B for both orders; 10 draws.](img/fig_leak.png){width="100%" fig-alt="Four bars. Augment then split: validation 96.6 percent, image B 96.6 percent. Split then augment: validation 92.4 percent with a large error bar, image B 95.6 percent."}
+:::
+:::
 
-:::: {.notes}
-- The classic bug: calling `transform(image=img)` and `transform(image=mask)` separately — two independent random angles. Symptom: training loss looks fine but IoU plateaus. The backup slide "On-the-fly augmentation and label consistency" shows the misaligned-mask picture.
-- Each line of the config is a physics claim: `HorizontalFlip` claims mirror symmetry, `RandomBrightnessContrast` claims the label is structural. For the illegal cases two slides back (EBSD, directional solidification) you would remove `HorizontalFlip` / `RandomRotate90`.
-- Offline augmentation (pre-generated on disk) gives a fixed set the network eventually memorises; use it only when the transform is expensive (e.g. physics rendering).
-- Augmentation leakage: augmenting before splitting puts a rotated copy of a training image in the test set — the test then measures memorisation recall. Write "SPLIT, THEN AUGMENT" on the board.
-- Transition: "Augmentation makes the most of the data we have. Transfer learning brings in knowledge from outside."
-::::
+::: {.notes}
+- Purpose: the one leak that augmentation adds to the list of Week 4.
+- The wrong order: make 20 copies of each of the 48 columns, 960 patches, then split at random. Almost every validation patch has 19 siblings in the training set: the same column, turned and shifted. The validation score then measures memory.
+- The right order: split the 48 columns first, 38 for training and 10 for validation; then augment the 38.
+- Our numbers. Wrong order: validation 96.6 ± 2.0 %. Right order: validation 92.4 ± 6.0 %. Four points apart.
+- Be honest about what the figure shows. On image B both networks get about 96 %. So in this case the leak did not hide a bad model. Our task is easy, and the augmented copies differ a lot from each other. The damage is another one: the leaky number is not a validation; it cannot select a model or stop a training. With a model that memorises well, or with near-identical copies such as small shifts, the leaky score goes to 100 % whatever the model is worth. Week 4 showed such cases.
+- Look also at the error bar of the honest validation: ± 6 points. Ten validation columns are few. With 48 labels you cannot afford a good validation set. That is the price of small data, and a leak does not pay it.
+- The same rule for tiles (Week 7) and for frames of a time series: split by the largest unit that shares a cause. First by specimen, then by image, then augment.
+- Ask: "Where else in a pipeline can a copy of a validation sample hide?" Overlapping tiles; the same region at two magnifications; frames of one movie; a duplicate file under another name. Act 6 shows a tool to find such duplicates.
+- The one point to land: augment after the split, on the training set only.
+:::
 
-<!-- ===== §3. Transfer learning ===== -->
+## Augmentation is not new data {data-station="2"}
 
-## Why ImageNet features transfer to EM images
+![The U-Net of Week 7, trained on one labelled crop of image A (yellow, 3.84 nm, 91 labelled columns) and tested on image B. Middle: predictions without and with augmentation (blue substrate, orange film). Right: mean IoU for one crop and for three images; 3 seeds.](img/fig_unet_crop.png){width="100%" fig-alt="Left: an atomic-resolution image with a yellow square marking the labelled crop. Middle: two prediction maps on a part of image B that look alike. Right: four bars of mean IoU: one crop 0.71, one crop with augmentation 0.69, three images 0.81, three images with augmentation 0.81."}
 
-![Transferability vs CNN depth [@yosinski2014transferable]: edges/gradients (layer 1) transfer almost fully, textures mostly, object parts and task-specific layers barely.](img/feature_transfer_depth.png){width="62%"}
+::: {.claim}
+One labelled crop: IoU *0.71*. Three labelled images: *0.81*. With augmentation: 0.69 and 0.81. A rotated copy of 91 columns contains no 92nd column.
+:::
 
-- **Domain gap:** EM is 1-channel, 16-bit, Poisson noise, periodic textures. **Replicate grey → 3 channels**; do not re-initialise the first conv layer.
+::: {.notes}
+- Purpose: a limit of augmentation, on the segmentation task of Week 7. A negative result, on purpose.
+- The setting: the U-Net of Week 7, which gives a class to every pixel. We label one crop of image A, 192 × 192 pixels, 3.84 nm: 12 substrate columns and 79 film columns. That is 7.6 % of the labelled pixels of the three training images.
+- Result, mean IoU on image B over substrate and film columns. One crop: 0.714. One crop with rotations, mirrors and intensity changes: 0.693. Three images: 0.811. Three images with augmentation: 0.814.
+- So for this test, augmentation gives nothing: −0.02 and +0.003. Look inside the first pair: with augmentation the substrate IoU rises from 0.78 to 0.84 and the film IoU falls from 0.65 to 0.54. Twelve substrate columns are few; their copies help. The film did not gain.
+- More real data gives +0.10. The crop shows one place of one image. It does not show the range of film contrast, of thickness, of the interface that the other images have. No change of 91 columns can invent that.
+- Do not read this as "augmentation is useless for segmentation". Week 7 showed its value: under an intensity ramp the film IoU fell from 0.69 to 0.23 without the intensity augmentation. The test of today has no ramp, so the benefit is invisible, exactly as on the last slides.
+- If you are late: skip this slide.
+- The one point to land: augmentation spreads the knowledge that is in your labels over more situations. It does not add knowledge about situations that your labels never met.
+:::
 
-:::: {.notes}
-- Transferability decreases monotonically with depth. Early layers are constrained by natural-image statistics (edges, 1/f spectra) that EM images share; late layers are optimised for dogs, chairs and cars.
-- Misconception: "ImageNet has no TEM images — how can it help?" Edge detectors fire at grain boundaries the same way they fire at the edge of a dog's ear.
-- The grayscale-to-RGB fix is the #1 silent bug. Re-initialising conv1 discards the most transferable layer. Correct: `img.repeat(1, 3, 1, 1)` or sum the pretrained RGB weights: `w_gray = model.conv1.weight.sum(dim=1, keepdim=True)`.
-- Texture mismatch (no Moiré fringes, lattice periodicity or diffraction banding in ImageNet) is what in-domain self-supervised pretraining closes later today.
-- Actionable consequence: fine-tuning should be depth-graded — this is where differential LRs and gradual unfreezing come from.
-- Transition: "The recipe: backbone plus head."
-::::
+## Checkpoint: augmentation {data-station="2"}
 
-## Backbone + new head: feature extraction or fine-tuning?
+::: {.claim}
+Two minutes, in pairs.
+:::
 
-| | Few labels (<100) | More labels (100–1 000) |
+1. Task: classify EBSD orientation maps (IPF colours) by texture type. Is a random rotation allowed? [→ **No**, not of the picture alone: the colours encode directions. Rotate the orientations too, or do not rotate.]{.fragment}
+2. Task: "fine" or "coarse" grains. Which augmentation is forbidden? [→ **Zoom:** it changes the true class and keeps the old label.]{.fragment}
+3. You add zoom to the training and the validation score stays at 96 %. Was the zoom a good idea? [→ **You cannot tell** from that score. Build a targeted test; here the zoom lowered the accuracy under a ramp from 85 to 76 %.]{.fragment}
+4. A colleague augments 200 images to 4 000 and then splits 80 : 20. What is wrong, and how do you repair it? [→ **Siblings on both sides.** Split the 200 by specimen first, then augment the training part.]{.fragment}
+
+::: {.notes}
+- Procedure: show the cases, give two minutes, then reveal the answers one by one.
+- Case 1: the general rule behind it. If the label is a vector or a tensor quantity, it transforms with the image. Either transform both, or forbid the change.
+- Case 2: the same for any label that is a length: lattice spacing, particle size, layer thickness.
+- Case 3: the numbers are from our ablation figure. The standard validation is blind to a wrong augmentation, just as it is blind to a shortcut.
+- Case 4: ask further: "And if the 200 images come from 5 specimens?" Then the split is by specimen: 4 for training, 1 for validation, and the validation score has the spread of one specimen. Week 4.
+- Timing: 2 to 3 minutes.
+:::
+
+<!-- ===== Act 3. Transfer ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 3 · Transfer
+:::
+::: {.act-question}
+Can a network trained on photographs help?
+:::
+::: {.xp data-xp="redline" data-focus="3"}
+:::
+
+## Transfer learning: keep the backbone, replace the head {data-station="3"}
+
+| | ImageNet | our task |
 |---|---|---|
-| **Small domain gap** (optical ↔ photos) | Feature extraction (frozen backbone) | Fine-tuning, differential LRs |
-| **Large domain gap** (photos ↔ HAADF) | Feature extraction + BN adaptation | Fine-tuning + gradual unfreezing |
-
-:::: {.incremental}
-- **Keep the backbone, replace the head** — the 1000-class ImageNet head is discarded, never "fine-tuned".
-- **BatchNorm trap:** a frozen backbone in `eval()` uses ImageNet statistics → mis-normalised micrographs.
-::::
-
-:::: {.notes}
-- Backbone = pretrained feature extractor (e.g. ResNet-50's [@he2016resnet] 2048-D representation). Head = randomly initialised task-specific map to your classes or scalar. Output dimension and semantics of the old head are both wrong.
-- For segmentation the U-Net encoder IS the backbone; the decoder plays the role of the head.
-- Zero real labels: synthetic pretraining → head, or synthetic pretraining → fine-tune.
-- Feature extraction minimises overfitting risk but may underfit at a large domain gap; fine-tuning adapts features but risks catastrophic forgetting at small N.
-- BN trap symptom: feature extraction is mysteriously poor. Fix: keep BN layers in `train()` mode (or re-estimate statistics) even when weights are frozen; typically recovers 5–15 percentage points.
-- When in doubt, start with feature extraction; add fine-tuning once the head has converged.
-- Transition: "Why fine-tuning needs different learning rates."
-::::
-
-## Catastrophic forgetting and differential learning rates
-
-![Fine-tuning with one large LR (red) destroys pretrained features in the first epochs; differential LRs (green) climb steadily.](img/catastrophic_forgetting.png){width="58%"}
-
-:::: {.incremental}
-- A random head sends large random gradients into the pretrained backbone and overwrites it.
-- **Fix:** $\eta_\text{backbone}\approx 10^{-5}\ll\eta_\text{head}\approx 10^{-3}$; unfreeze gradually top-down; or LP→FT.
-::::
-
-:::: {.notes}
-- The mechanism is the exam concept: catastrophic forgetting is "a step size too large relative to the distance to a good minimum." The backbone sits in a good basin; the head is far from any minimum.
-- Recipe (backup slide "The transfer learning recipe"): stage 1 freeze everything, train the head at 1e-3; stage 2 unfreeze the last block at 1e-5; stage 3 continue unfreezing top-down with depth-graded LRs. Deepest (most task-specific) layers adapt first; earliest (most general) are preserved longest — the Yosinski curve made operational.
-- LP→FT (later today): initialise the head from a linear probe so it never sends random gradients.
-- Misconception: "just use one small LR for everything." Then the head never learns. The fix is asymmetric rates.
-- Symptom: loss spike at the start of fine-tuning, or final accuracy worse than feature extraction.
-- Notebook: set backbone and head to the same LR and watch the spike; the fix is two parameter groups in Adam.
-- Transition: "Transfer gives pretrained features. Synthetic data gives free labels."
-::::
-
-<!-- ===== §4. Synthetic data ===== -->
-
-## Synthetic data: free perfect labels by construction
-
-:::: {.columns}
-:::: {.column width="45%"}
-:::: {.incremental}
-- **Flip the arrow:** choose the label (structure) → render the image. The label is *perfect by construction*.
-- Voronoi grains, phase field, multislice TEM [@rakowski2024construction]: 10 000 images in minutes.
-- **Caution:** it fails on whatever the generator omits — Voronoi makes no twins.
-::::
-::::
-:::: {.column width="55%"}
-![Voronoi pipeline: seeds → nearest-seed grain IDs (free labels) → per-grain intensity + boundaries → Poisson noise + blur.](img/voronoi_pipeline.png){width="100%"}
-::::
-::::
-
-:::: {.notes}
-- The labelling-arrow flip: standard annotation is image → label (human provides); synthetic is label → image (renderer provides). The label is an input, not an inference.
-- Synthetic data converts the labelling problem into a modelling problem — the model is only as good as the generator's physics.
-- Walk the Voronoi panels: scatter seeds; assign each pixel to its nearest seed (grain ID known = free mask); random intensity per grain + dark boundaries; Poisson noise and defocus blur. A 30-line NumPy job; it is in the notebook.
-- Caveat: Voronoi gives convex, roughly equiaxed grains with ~120° triple junctions — no annealing twins, no non-convex or columnar grains. The generator's omissions become the model's blind spots: not a tuning problem but an epistemic one.
-- Transition: "Can purely synthetic training beat real labels? One case study."
-::::
-
-## Purely synthetic can beat real-trained: Construction Zone
-
-:::: {.columns}
-:::: {.column width="48%"}
-U-Net trained **only on simulated HRTEM**, tested on **real** nanoparticles [@rakowski2024construction]:
-
-| Benchmark | Synthetic F1 | Prev. best (real) |
-|---|---:|---:|
-| Au, 5 nm | **0.92** | 0.89 |
-| Au, 2.2 nm | **0.86** | 0.75 |
-| CdSe, 2 nm | **0.75** | 0.59 |
-
-**Simulate the right variation, not more structures.**
-::::
-:::: {.column width="52%"}
-![Synthetic-trained U-Net on real HRTEM Au nanoparticles; rows: weak → strong database curation. From Rakowski et al. 2024 [@rakowski2024construction].](img/construction_zone_segmentation.png){width="78%"}
-::::
-::::
-
-:::: {.notes}
-- Construction Zone (Rakowski et al., npj Comput. Mater. 2024): random Au nanoparticles on carbon, multislice with thermal effects, aberrations, plasmon losses and Poisson dose noise → masks by construction. Zero experimental training images.
-- Say the numbers, then the surprise: it beats models trained on annotated experimental data, especially in the data-scarce small-particle and CdSe cases.
-- The twist: ablations showed a few atomic structures sufficed; what moved F1 was simulation fidelity (frozen phonons, residual aberrations, plasmons) and diversity of imaging conditions (defocus, dose, substrate thickness).
-- This is the synthetic analogue of the augmentation lesson: the nuisance variation you inject makes the model robust. Our notebook uses the same idea (domain randomisation of blur and dose).
-- Anti-pattern: a huge structure library at one defocus / one dose → perfect synthetic F1, collapse on real images. Diagnostic: hold out real images from epoch 0 and watch the gap.
-- Transition: "When does synthetic transfer, and what do we do when it doesn't?"
-::::
-
-## When synthetic transfers — and closing the sim-to-real gap
-
-:::: {.incremental}
-- **It transfers** when the generator captures the task-relevant invariant (grain topology: continuous boundaries, ~120° junctions) and spans the nuisance distribution (dose, defocus, aberrations).
-- **It fails** on what the generator omits: twins, charging streaks, sub-grain contrast.
-- **Close the gap, boring solutions first:**
-  1. measured noise model (Poisson gain, readout σ) in the renderer
-  2. augmentation in the rendering pipeline
-  3. fine-tune on 10–20 real labels
-  4. only then CycleGAN / adversarial domain adaptation
-::::
-
-:::: {.notes}
-- Reconciliation of "synthetic fails on what the generator omits" and "a Voronoi-trained U-Net works on real SEM": both are true. For grain-boundary detection the task reduces to "find the dark narrow strip between two regions", which Voronoi captures. Grain size, triple-junction statistics, grain shape: work. Twin identification, specific texture components: do not.
-- The sim-to-real figure (backup) shows clean synthetic vs real SEM with scan distortion, vignette and contrast drift — topology still correctly found.
-- Failure scenario (backup): 96 % on synthetic, 61 % on real triple junctions — causes: geometry gap (rolled, elongated grains), missing artefacts (charging, contamination spots), contrast gap (channelling sub-structure), synthetic-style shortcut (Voronoi boundary width). "More synthetic data" does not help: more of a distribution that omits real artefacts still omits them.
-- CycleGAN paints the real "texture skin" onto synthetic geometry while keeping the mask; adversarial DA makes features indistinguishable between domains. Both are unstable and only worth it with truly zero real labels.
-- War story: a team spent a month on a CycleGAN; a colleague matched it in an afternoon by fitting a Poisson + Gaussian noise model to a flat-field image and fine-tuning on 20 real images.
-- Transition: "Every fix so far needed labels or a physics generator. The fourth strategy needs neither."
-::::
-
-<!-- ===== §5. Self-supervised learning ===== -->
-
-## The unlabelled mountain: learning without labels
-
-:::: {.incremental}
-- **Asymmetry:** a 4D-STEM scan has $10^5$–$10^6$ patterns; CEM500k holds ~500 000 unlabelled EM images [@conrad2021cem500k].
-- **Self-supervised learning (SSL):** a *pretext task* whose labels come from the data itself trains a backbone; reuse it downstream.
-- **Goal:** an embedding $\mathbf{h}=f_\theta(\mathbf{x})$ where physically similar micrographs are close — so a few labels suffice.
-- **vs ImageNet transfer:** SSL pretrains *in-domain* — your detector, noise and contrast.
-::::
-
-:::: {.notes}
-- Classic pretext tasks: denoising (Week 9 autoencoders), predicting rotations, jigsaws, colourisation. Modern winners fall into three families: contrastive (SimCLR), masked modelling (MAE), self-distillation (DINO).
-- SSL converts the labelling problem into a pretext-design problem. Pretraining and labelling are decoupled: pretrain once on everything, label a little per downstream task.
-- Misconception: "self-supervised = unsupervised clustering." No — SSL trains with a supervised-looking loss on manufactured labels. Clustering and latent spaces are next week.
-- EM anchor: CEM500k (Conrad & Narayan 2021) — pretraining on a large unlabelled cellular-EM corpus gave better, more robust segmentation backbones than ImageNet.
-- Transition: "The three families at a glance."
-::::
-
-## Three families of self-supervised learning
-
-![Contrastive: pull two views together, push other images apart. Masked modelling: hide patches, reconstruct them. Self-distillation: a student matches an EMA teacher across crops, no negatives.](img/ssl_families.png){width="100%"}
-
-**Common enemy: representation collapse** — every input mapped to the same vector.
-
-:::: {.notes}
-- Walk left to right. Contrastive: "which of these is my twin?" Masked modelling: "fill in what is hidden." Self-distillation: "agree with a slowly moving copy of yourself on a different crop."
-- Collapse trivially satisfies "views should agree". Remedies: negatives (contrastive), a reconstruction target (MAE), EMA teacher + centring/sharpening (DINO).
-- Transition: "Contrastive learning in detail — you implement it in the notebook."
-::::
-
-## Contrastive learning: SimCLR
-
-:::: {.columns}
-:::: {.column width="55%"}
-:::: {.incremental}
-1. Batch of $N$ micrographs, **two random augmentations** each → $2N$ views.
-2. Encoder $f$ → $\mathbf{h}$; projector MLP $g$ → $\mathbf{z}=g(\mathbf{h})$.
-3. For view $i$, its twin $j$ is the **positive**; the other $2N-2$ are **negatives**.
-4. Minimise NT-Xent (InfoNCE); then **discard $g$, keep $f$**.
-::::
-::::
-:::: {.column width="45%"}
-![SimCLR: two augmentations of $x$, shared encoder $f$, projector $g$. Only $f$ is kept. Chen et al. 2020, Fig. 2 [@chen2020simclr].](img/simclr_framework_fig2.png){width="100%"}
-::::
-::::
-
-:::: {.notes}
-- The projector matters: a loss directly on $\mathbf{h}$ forces the encoder to discard everything the augmentations vary. With $g$, the projector discards it while $f$ keeps a richer representation — downstream tasks use $\mathbf{h}$, not $\mathbf{z}$.
-- SimCLR needs many negatives: the original used batches of 4096. MoCo keeps a queue of negatives to decouple them from batch size.
-- Notebook: batch 128, a 14 k-parameter CNN — enough to see the effect on CPU in about a minute.
-- Transition: "The loss, written out."
-::::
-
-## The InfoNCE / NT-Xent loss
-
-For a positive pair $(i,j)$ among $2N$ views, cosine similarity $\mathrm{sim}(\mathbf{u},\mathbf{v})=\mathbf{u}^\top\mathbf{v}/(\|\mathbf{u}\|\|\mathbf{v}\|)$, temperature $\tau$:
-
-$$
-\ell_{i,j} = -\log \frac{\exp\!\big(\mathrm{sim}(\mathbf{z}_i,\mathbf{z}_j)/\tau\big)}{\sum_{k\neq i}\exp\!\big(\mathrm{sim}(\mathbf{z}_i,\mathbf{z}_k)/\tau\big)}
-$$
-
-:::: {.incremental}
-- **A $(2N-1)$-way softmax classification** whose "correct class" is the twin.
-- **Chance level** $\log(2N-1)$ (≈ 5.5 for $N=128$) — a sanity line on the training curve.
-- **Temperature $\tau$** (0.1–0.5): small $\tau$ focuses on the hardest negatives.
-- **Negatives prevent collapse:** identical $\mathbf{z}$ keep the loss at chance.
-::::
-
-:::: {.notes}
-- Derive on the board: numerator = positive logit; denominator = positive plus all negatives. Exactly `F.cross_entropy(sim / tau, target)` with the diagonal masked — the 6-line implementation in the notebook. Same loss as Week 6 classification, with manufactured labels.
-- Collapse: if all $\mathbf{z}$ were identical, the denominator would be the numerator times $2N-1$ — loss stuck at $\log(2N-1)$.
-- Large $\tau$ treats all negatives alike; small $\tau$ gives tight clusters but is less stable.
-- Materials caveat: negatives are just other images in the batch. Two crops of the same specimen are *false negatives* and get pushed apart — sample batches across specimens.
-- Transition: "The most important design decision is not the loss — it is the augmentation set."
-::::
-
-## Augmentations are the labels: the physics gate returns
-
-![Rotation + gain and flip + offset + noise give a valid positive pair (green); another micrograph is a negative. A ×2 zoom is illegal when grain size is the target.](img/ssl_views.png){width="85%"}
-
-- The embedding becomes **invariant to exactly the augmentations you use**. Natural-image defaults (random-resized crop, colour jitter) are often wrong for EM.
-
-:::: {.notes}
-- In SSL the augmentations are the *only* supervision. A wrong augmentation in supervised training adds label noise; a wrong augmentation in SSL deletes the information from the representation.
-- Scale is physical (grain size, lattice spacing), intensity can be quantitative (Z-contrast, EELS), orientation can be the label (EBSD, texture).
-- The zoom example is a notebook "try this yourself": add a random zoom to SimCLR and watch the linear-probe accuracy for grain-size classes drop.
-- EM anchors: 4D-STEM — rotations fine only if orientation does not matter; pattern-centre shifts (descan) are a nuisance and should be augmented. HAADF — a small lattice-spacing change is strain; scale augmentation erases it.
-- Transition: "A different idea that needs almost no augmentation design: masking."
-::::
-
-## Masked image modelling: MAE
-
-:::: {.columns}
-:::: {.column width="50%"}
-:::: {.incremental}
-- **Mask ~75 %** of patches, encode the visible 25 % with a ViT, reconstruct the rest; MSE on masked patches [@he2022mae].
-- High ratio → the model must learn structure, not interpolate.
-- No negatives, minimal augmentation; encoder skips masked tokens (cheap).
-- Frozen features weaker; MAE shines after **fine-tuning**.
-::::
-::::
-:::: {.column width="50%"}
-![MAE input for a HAADF-like two-grain lattice: 23 % of patches visible; the loss is on the hidden ones.](img/mae_masking.png){width="100%"}
-::::
-::::
-
-:::: {.notes}
-- MAE is the vision analogue of BERT; patches are tokens (transformers in Week 10). About 3–4× faster pretraining because masked tokens are never encoded.
-- Why it suits EM: crystalline images are redundant — predicting a hidden patch requires knowing the lattice, its orientation and the grain boundary. Defects are where prediction fails, so masked-reconstruction error doubles as an anomaly detector.
-- MAE features encode low-level pixel detail: a linear probe underperforms contrastive/DINO, but after fine-tuning MAE is among the best. Matters when choosing a protocol later.
-- Collapse is avoided by the reconstruction target itself.
-- Transition: "The third family drops negatives *and* reconstruction."
-::::
-
-## Self-distillation: DINO and DINOv2
-
-:::: {.incremental}
-- **Student–teacher:** different crops (global + local); the student matches the teacher's output distribution [@caron2021dino].
-- **Teacher = EMA of the student** — no gradients, a stable target (from BYOL [@grill2020byol]).
-- **No negatives:** collapse avoided by *centring* and *sharpening* of teacher outputs.
-- **DINOv2** [@oquab2023dinov2]: + masked-token objective, 142 M curated images. Frozen DINOv2 + linear probe = strongest *generic* baseline.
-::::
-
-:::: {.notes}
-- Two networks agreeing with each other could trivially output a constant. Centring (subtract a running mean) prevents one dimension dominating; sharpening (low teacher temperature) prevents the uniform distribution.
-- Local-to-global crops teach that a small patch "belongs" to the whole — DINO ViT attention maps segment objects without labels.
-- For EM: DINOv2 backbones are the default starting point for "embed my micrograph archive"; ML-PC Unit 10 fine-tunes a DINOv2 ViT for in-situ AM quality control.
-- Caution: multi-crop contains a scale assumption — the zoom problem again for grain-size tasks.
-- Transition: "Side by side."
-::::
-
-## SimCLR vs MAE vs DINO — what to use for EM?
-
-| | SimCLR | MAE | DINO / DINOv2 |
-|---|---|---|---|
-| Signal | twin among negatives | reconstruct hidden patches | match EMA teacher |
-| Collapse prevention | negatives | reconstruction target | EMA + centring + sharpening |
-| Augmentation design | **critical** | minimal | important (multi-crop) |
-| Frozen features | good | weaker | **best** |
-| After fine-tuning | good | **very good** | very good |
-
-:::: {.notes}
-- Rule of thumb for 2026: (1) try frozen DINOv2 features first; (2) for modalities far from natural images (diffraction, spectra) with a large unlabelled corpus, pretrain in-domain with MAE (cheap: the encoder sees 25 %); (3) use SimCLR when you can articulate the invariances precisely and want a small CNN (needs large batches).
-- I-JEPA (predict *features* of masked regions) is the direction the field is moving.
-- Transition: "Has any of this been done on EM data?"
-::::
-
-## Self-supervised pretraining on EM data
-
-:::: {.columns}
-:::: {.column width="46%"}
-:::: {.incremental}
-- **Kazimi et al. 2024** [@kazimi2024ssl]: pretrain on unlabelled CEM500k, fine-tune for segmentation, denoising, super-resolution.
-- *Smaller pretrained models beat larger random-init ones*; biggest gains with few labels.
-- Take-away: *pretrain on the unlabelled mountain you already have.*
-::::
-::::
-:::: {.column width="54%"}
-![Self-supervised pretraining on CEM500k, then fine-tuning on task data. From Kazimi, Ruzaeva & Sandfeld 2024 [@kazimi2024ssl].](img/emssl_fig1_pipeline.png){width="100%"}
-::::
-::::
-
-:::: {.notes}
-- The pretext here is adversarial denoising (a generator denoises, a discriminator judges real vs fake) — neither SimCLR nor MAE. The family matters less than the principle: in-domain pretraining on unlabelled EM data. CEM500k itself showed in-domain SSL beats ImageNet on EM segmentation benchmarks.
-- "Smaller pretrained beats larger random": at small N, initialisation, not capacity, is the bottleneck — the empirical version of today's overfitting argument.
-- Honest caveat: most published EM-SSL work is on biological EM. Materials-EM corpora of comparable size are only now appearing — an open opportunity for MSc/PhD projects.
-- Transition: "Scale this up and you get foundation models."
-::::
-
-<!-- ===== §6. Foundation models for microscopy ===== -->
-
-## Foundation models: pretrain once, adapt everywhere
-
-:::: {.incremental}
-- **Definition:** a large model pretrained on broad data, adapted by prompting, probing or fine-tuning — DINOv2, CLIP [@radford2021clip], SAM.
-- **Adaptation ladder:** zero-shot / prompt → frozen features + probe / kNN → fine-tune last blocks → full fine-tune.
-- **For EM:** natural-image models know edges, not diffraction physics — zero-shot is often mediocre; light in-domain fine-tuning closes most of the gap.
-::::
-
-:::: {.notes}
-- CLIP: image–text embeddings, zero-shot classification by text prompts. SAM: promptable segmentation.
-- Paradigm shift: instead of a model per task from scratch, start from a foundation backbone and spend the labelling budget on adaptation. Frozen features need one forward pass per image — laptop-feasible.
-- "Foundation model" is not a quality guarantee; its fit to *your* modality must be measured (linear probe, retrieval — later today).
-- Transition: "The foundation model most relevant to microscopists: Segment Anything."
-::::
-
-## Segment Anything (SAM): promptable segmentation
-
-:::: {.incremental}
-- **SAM** [@kirillov2023sam]: heavy ViT encoder (**once per image**) + prompt encoder + light mask decoder (**per click**, milliseconds).
-- **Promptable:** click a particle or box a grain → mask; trained on 11 M images, 1.1 B masks.
-- **Zero-shot on EM:** fine for particles and voids; weak on thin boundaries, low-dose noise, lattices.
-- **Real value:** an **annotation accelerator** — clicks instead of polygons, then train your own small model.
-::::
-
-:::: {.notes}
-- The encoder is MAE-pretrained; SA-1B was collected with a model-in-the-loop data engine. "Segment everything" mode tiles point prompts over the image.
-- The encoder/decoder split is what makes interactive use feasible.
-- Connect to active learning: SAM turns an hour of polygon annotation into a few minutes of clicking and correcting — it changes the cost side of the labelling equation.
-- Misconception: "SAM understands microscopy." It segments things that look like objects in natural photos; a low-contrast grain-boundary network or an atom-column lattice is not object-like.
-- Transition: "What happens when you fine-tune it on microscopy?"
-::::
-
-## μSAM: Segment Anything for Microscopy
-
-![μSAM: napari plugin for interactive and automatic segmentation, correction and fine-tuning; default vs microscopy-fine-tuned results for light (top) and electron (bottom) micrographs. Archit et al., *Nature Methods* [@archit2025usam].](img/usam_fig1_overview.png){width="78%"}
-
-**Report zero-shot and fine-tuned results side by side.**
-
-:::: {.notes}
-- μSAM fine-tunes SAM on diverse light and electron microscopy data and ships generalist EM/LM models plus a napari tool for the annotate → correct → fine-tune loop.
-- Finding: zero-shot SAM is mediocre on EM; fine-tuned generalist models are clearly better and cut annotation time; fine-tuning further on your own data helps again.
-- Anti-pattern: never report zero-shot SAM numbers as "the method's" performance, nor fine-tuned numbers without the zero-shot baseline.
-- Materials note: published EM models are mostly biological EM. For nanoparticles or grains, expect to fine-tune on a few of your own images — today's small-data setting.
-- Transition: "Whatever backbone you choose — SimCLR, DINOv2, μSAM encoder — how do you use and evaluate its embeddings?"
-::::
-
-<!-- ===== §7. Using embeddings ===== -->
-
-## Linear probe vs fine-tune vs from scratch
-
-| Protocol | What is trained | Use when |
+| images | 1.28 million photographs | 4 micrographs |
+| labels | 1 000 classes | 1 354 columns, 3 classes |
+| network | ResNet-18 | the same backbone, a new head |
+| weights | 11.2 million | 11.2 million + **1 539** new |
+
+::: {style="height: 22px"}
+:::
+
+```python
+net = torchvision.models.resnet18(weights="IMAGENET1K_V1")
+net.fc = nn.Linear(512, 3)                 # the new head: 3 classes
+
+x = F.interpolate(patch, size=96)          # 0.96 nm on 96 x 96 pixels
+x = (x.clamp(-3, 3) + 3) / 6               # grey values to [0, 1]
+x = (x.repeat(1, 3, 1, 1) - MEAN) / STD    # 3 equal channels, ImageNet statistics
+```
+
+::: {.claim}
+The *backbone* stays, the *head* is new. Then two protocols: **freeze** the backbone and train only the head, or **fine-tune** all weights.
+:::
+
+::: {.notes}
+- Purpose: define transfer learning with the numbers of both tasks side by side.
+- The source: ImageNet [@deng2009imagenet], 1.28 million photographs with 1 000 classes: dogs, cars, mushrooms. The network: a ResNet-18 of Week 7 [@he2016resnet], 17 convolutional layers in four stages, 11 176 512 weights without its head.
+- The target: our three classes on four micrographs. No photograph in ImageNet looks like an atom column. So why can this work? The first layers of every image network learn edges, spots and smoothing: Week 7, "Kernels: designed and learned". These filters do not care what the image shows.
+- The surgery: delete the last linear layer (512 → 1 000). Put a new one (512 → 3): 1 539 new weights. All other weights keep their values.
+- The input must look like the input of the source task. Three steps in the code. (1) Size: the network saw objects that fill many pixels. We sample the same window of 0.96 nm finer, 32 × 32 samples of 30 pm, and interpolate to 96 × 96. A column distance of 0.38 nm is then 38 pixels. (2) Range: ImageNet images are in [0, 1]; we map ±3 standard deviations to that range. (3) Channels: the network expects red, green, blue. We copy the grey image three times. Do not replace the first layer with a new one: you lose the most useful pretrained filters.
+- Two protocols. Feature extraction: the backbone is frozen, only the head learns. Fine-tuning: all weights learn, with care. The next slides measure both.
+- Ask: "Which of the 17 layers do you expect to be useful for a micrograph?" Collect guesses; the next slide answers.
+- The one point to land: transfer learning reuses weights that other people's labels paid for.
+:::
+
+## Which stage transfers? {data-station="3"}
+
+![A linear classifier on the features after each stage of a ResNet-18 (global average over the feature map). Green: ImageNet weights. Grey: the same network with random weights. Mean and standard deviation over 10 draws of the labelled columns; test on image B.](img/fig_stages.png){width="100%" fig-alt="Three bar charts for 12, 48 and 1354 labelled columns. In each, five pairs of bars for the stem and stages 1 to 4 of a ResNet-18. The ImageNet bars are highest for the stem and fall towards stage 4. The random-weight bars are a few points lower with few labels and almost equal with all labels."}
+
+::: {.claim}
+The early stages transfer; the last stage is specific to photographs. And *random* weights are a strong baseline: always measure them.
+:::
+
+::: {.notes}
+- Purpose: show where the transferable knowledge is, and how large the gain is.
+- The method: cut the network after a stage, average each feature map over the image, and fit a linear classifier on these numbers. The next slide defines this "linear probe".
+- Read the left panel, 12 labelled columns. ImageNet weights: 94.0 % after the stem, 93.1 %, 93.4 %, 91.5 %, and 84.6 % after stage 4. Random weights: 88.9 %, 87.7 %, 86.9 %, 86.2 %, 86.9 %.
+- Observation 1: the stem is best. The stem is one layer: 64 kernels of 7 × 7, then a pooling. 9 536 weights of 11.2 million. These kernels are edge and spot detectors. They transfer to any image.
+- Observation 2: the deeper, the worse. Stage 4 with ImageNet weights is 2.3 points *below* random weights. Its features describe parts of dogs and cars. This is the classical result of Yosinski and co-workers [@yosinski2014transferable]: early layers are general, late layers are specific to the source task.
+- Observation 3: the gain shrinks with more labels. At 12 labels: 5 to 7 points in the first three stages. At 48 labels: 0.4 to 3 points. With all 1 354 labels: 99.1 % against 98.6 % for the stem; at most 0.8 points anywhere.
+- Observation 4: random weights give 98.6 % with all labels. A random convolutional network is already a set of local filters with pooling. So a number like "our pretrained model reaches 99 %" says nothing without this baseline.
+- How we chose the stage without the test image: leave one training image out, three times. ImageNet: the stem wins (95.6 %). Random weights: stage 2 wins (96.5 %; on image B 97.6 %).
+- A fair warning: the input here is sampled at 30 pm, finer than the 60 pm of the patch networks of Acts 1 and 2. Compare the green and the grey bars; do not compare these numbers with the other acts to the last point.
+- The one point to land: for a domain far from photographs, the early layers carry the transfer; state the layer, and state the random baseline.
+:::
+
+## The linear probe {data-station="3"}
+
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Freeze** the backbone $f$. Compute the embedding $\mathbf h_i=f(\mathbf x_i)$ *once* for every labelled patch.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Standardise** $\mathbf h$ with the mean and the standard deviation of the *training* embeddings.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Fit** a logistic regression: $\;p(c\mid\mathbf h)=\mathrm{softmax}(W\mathbf h+\mathbf b)_c$. Convex; seconds on a CPU.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Count:** the labels train $3\times64+3=195$ weights, not 11.2 million.
+:::
+:::
+
+```python
+with torch.no_grad():
+    H_tr, H_te = f(X_tr), f(X_te)                         # the frozen backbone, one pass
+mu, sd = H_tr.mean(0), H_tr.std(0)
+clf = LogisticRegression(C=1.0).fit((H_tr - mu) / sd, y_tr)
+print(clf.score((H_te - mu) / sd, y_te))                  # accuracy on the test image
+```
+
+::: {.notes}
+- Purpose: define the protocol that the rest of the lecture uses as its measuring instrument.
+- Step 1: the backbone is a fixed function. No gradient goes through it. You compute the embeddings once and store them. For our 1 934 patches this is one second.
+- Step 2: the features of a network have very different scales. Standardise them, with statistics from the training set only (Week 4: every preprocessing step is fitted on the training data).
+- Step 3: the logistic regression of Week 6: one linear layer and a softmax, trained with the cross-entropy. The problem is convex: one optimum, no learning-rate tuning. The regularisation strength C is the only hyperparameter.
+- Step 4: this is why the probe works with few labels. Twelve labels cannot train 11 million weights, but they can place three hyperplanes in a space where the classes are already apart.
+- Two uses. As a *classifier*: the cheapest way to use a pretrained network; often the best one below about 100 labels. As a *measurement*: the probe accuracy says how much of the task is linearly readable from the embedding. Act 6 uses it to compare embeddings.
+- The limit: the probe cannot repair an embedding that has thrown the information away. If stage 4 does not separate film from substrate, no linear layer will.
+- The one point to land: a linear probe moves almost all the learning out of the labelled data.
+:::
+
+## Fine-tuning: four ways to train the whole network {data-station="3"}
+
+![Accuracy on image B while the whole ResNet-18 trains with a new head (400 steps, batch 32, Adam, rotations and mirrors). Thin lines: single draws of the labelled columns. Thick lines: their mean.](img/fig_finetune.png){width="100%" fig-alt="Two panels of training curves for 48 and for 1354 labelled columns. The curves for two learning rates and for linear probe then fine-tune rise to more than 95 percent. The curve for random weights rises slowly and oscillates. The red curve for one large learning rate stays between 10 and 55 percent."}
+
+::: {.claim}
+One large learning rate destroys the pretrained weights: *35 %*, below the 54 % of "always substrate". A 100 × smaller rate for the backbone keeps them: *96.5 %*.
+:::
+
+::: {.notes}
+- Purpose: show catastrophic forgetting, and the two standard repairs, on our data.
+- All four runs train the whole ResNet-18, 11.2 million weights, with 48 labelled columns (left) or with all 1 354 (right).
+- Grey, from scratch: random weights, learning rate 10⁻³. 48 labels: 85.9 ± 8.3 %, and the curve jumps. All labels: 94.5 ± 5.1 %. Eleven million weights and 48 labels.
+- Red, pretrained, one learning rate 10⁻² for everything. This rate suits a new head. For the backbone it is far too large: the first steps overwrite the pretrained filters. 48 labels: 35.0 ± 14.5 %; some checks on the way give 8 %. All labels: 23.7 ± 21.1 %. This is *catastrophic forgetting*: the network is now worse than one that never saw ImageNet.
+- Green, two learning rates: 10⁻⁴ for the backbone, 10⁻² for the head. 48 labels: 96.5 ± 2.2 %. All labels: 99.1 ± 0.1 %.
+- Blue, linear probe then fine-tune (LP → FT) [@kumar2022finetuning]: first fit the head as a linear probe, then fine-tune all weights with small rates (10⁻⁴ and 10⁻³). The curve starts high: 91.0 % at 48 labels. It dips when the backbone starts to move (to 80.1 % on average), and ends at 96.3 ± 2.5 %. With all labels it starts at 97.6 %, dips to 68.8 %, and ends at 96.6 ± 2.8 %.
+- Honest reading: in our runs LP → FT is equal to two learning rates at 48 labels and worse with all labels. Its claimed advantage is for data that differ from the training data; we did not test that here.
+- Compare with the frozen probe of the last slide: the stem alone gave 98.4 % at 48 labels. Fine-tuning 11 million weights gave 96.5 %. With few labels, freezing is the safer choice.
+- Ask: "Why is the red curve below the grey one? Both networks end with weights that the labels shaped." Answer: the red run starts from good weights and takes steps that are too large for the scale of those weights; it lands in a bad region and the small data cannot bring it back in 400 steps.
+- The one point to land: a pretrained network is an initialisation that you can destroy in ten steps.
+:::
+
+## The recipe: two learning rates, frozen statistics {data-station="3"}
+
+::: {.columns}
+::: {.column width="56%"}
+```python
+backbone = [p for n, p in net.named_parameters()
+            if not n.startswith("fc.")]
+opt = torch.optim.Adam([
+    {"params": backbone, "lr": 1e-4},  # small steps
+    {"params": net.fc.parameters(), "lr": 1e-2},
+], weight_decay=1e-4)
+
+net.train()   # but BatchNorm keeps its statistics:
+for m in net.modules():
+    if isinstance(m, nn.BatchNorm2d):
+        m.eval()
+```
+:::
+::: {.column width="44%"}
+| labels | gap to the source | protocol |
 |---|---|---|
-| **Linear probe (LP)** | logistic regression on frozen $\mathbf{h}$ | very few labels (≲ 50); *measuring* embedding quality |
-| **Fine-tune (FT)** | backbone (small $\eta$) + head | more labels, larger domain gap |
-| **LP → FT** | head from LP, then FT with small $\eta$ | default fine-tuning recipe |
-| **From scratch** | everything, random init | many labels, no relevant backbone |
+| few | small | freeze + linear probe |
+| few | large | probe an *early* stage, or pretrain in the domain (Act 5) |
+| many | any | fine-tune: two rates, or LP → FT |
 
-:::: {.incremental}
-- The probe is a **classifier** *and* a **measurement**: is the information linearly present?
-- LP→FT avoids random-head gradients distorting the backbone [@kumar2022finetuning]. **State protocol and $N$; compare to random init.**
-::::
+:::
+:::
 
-:::: {.notes}
-- This is transfer learning revisited in embedding language: feature extraction = linear probe; fine-tuning with differential LRs = FT; gradual unfreezing and LP→FT answer the same catastrophic-forgetting problem.
-- kNN on embeddings trains nothing — used for retrieval and sanity checks (next slides).
-- Kumar et al. (ICLR 2022): full fine-tuning can underperform linear probing out of distribution because it distorts features; LP-FT gets the best of both. For EM, "out of distribution" = the next specimen, session or microscope.
-- Always report "85 % (LP-FT, N = 300, grouped split)". A number without protocol is uninterpretable, and without a random-init baseline you don't know what pretraining bought.
-- Transition: "What this looks like in the notebook."
-::::
+::: {.claim}
+Fine-tune with $\eta_\text{backbone}\ll\eta_\text{head}$. Keep the grey image as three channels. Watch the BatchNorm statistics.
+:::
 
-## Notebook result: label efficiency of the protocols
+::: {.notes}
+- Purpose: the recipe as code, and a rule for when to use which protocol.
+- The parameter groups: PyTorch optimisers take a list of groups, each with its own learning rate. Typical values: 10⁻⁵ to 10⁻⁴ for the backbone, 10⁻³ to 10⁻² for the head. Some people give each stage its own rate, smaller towards the input, or unfreeze the stages one after the other from the top ("gradual unfreezing").
+- BatchNorm (Week 7, backup): each layer stores the mean and the variance of its inputs from ImageNet. In training mode it would replace them with the statistics of the current batch. Our batch is 32 patches that all look alike: these statistics are noisy and far from the stored ones. We keep the layers in evaluation mode. All runs of the last slide did this.
+- The table. Few labels and a small gap, for example photographs of a different kind: a probe on the last stage. Few labels and a large gap, our case: the last stage is specific to the source; use an early stage, or pretrain on your own unlabelled images, which is Act 5. Many labels: fine-tune.
+- What "few" means: the curves of Act 6 show the crossover for our task. It depends on the task; measure it.
+- A caution on licences and data: a pretrained network carries the biases of its training data. For a publication, state the weights that you used: "ResNet-18, torchvision, IMAGENET1K_V1".
+- If you are late: show the table only.
+- The one point to land: small steps for old weights, large steps for new weights.
+:::
 
-![Test accuracy vs number of labelled "real-instrument" images, 3-class grain-size task: linear probes on random-init, sim-supervised and SimCLR backbones, plus LP→FT. From `notebooks/week08_embeddings_transfer.ipynb`.](img/label_efficiency.png){width="60%"}
+## Checkpoint: transfer {data-station="3"}
 
-:::: {.notes}
-- Setup: 32×32 synthetic micrographs, 2 random draws per N; SimCLR trained on 1 500 unlabelled "real" images; plot by `img/make_figures.py`.
-- Read the curves: at N = 9 the sim-supervised probe (0.68) beats from scratch (0.56) — the simulator task needs exactly the feature the real task needs. From scratch plateaus around 0.6–0.67. LP→FT gains nothing over its probe at N = 9 (0.58 vs 0.57) but is best at N = 300 (0.85).
-- SimCLR never saw a label yet overtakes the sim-supervised probe at N = 300 (0.82 vs 0.80).
-- Random-init probe above chance: conv + pooling is itself an inductive bias.
-- Honesty note: tiny task, two draws per N — trends, not benchmarks.
-- Transition: "The second use of embeddings: retrieval — and checking the embedding before trusting it."
-::::
+::: {.claim}
+Two minutes, in pairs.
+:::
 
-## Embedding retrieval and diagnostics
+1. You have 30 labelled micrographs and an ImageNet ResNet-50. Freeze or fine-tune? [→ **Freeze** and fit a linear probe first. Compare with a probe on an early stage and on random weights.]{.fragment}
+2. Your fine-tuning run starts at 91 % and falls to 40 % after 20 steps. Two possible causes? [→ The learning rate of the **backbone** is too large; or **BatchNorm** runs in training mode on small batches.]{.fragment}
+3. Your images have one channel; the network expects three. [→ **Copy** the grey channel three times and keep the pretrained first layer.]{.fragment}
+4. With 12 labels a probe on stage 4 gives 85 %, on the stem 94 %. What does this tell you? [→ The late features are **specific to photographs**; the gap to the source is large. Use early stages or pretrain in the domain.]{.fragment}
 
-:::: {.incremental}
-- **Retrieval:** L2-normalise $\mathbf{h}_n$, rank by cosine similarity, score with **precision@k**. Notebook, $k=5$ (chance 0.33): random 0.51 · SimCLR 0.67 · sim-supervised 0.72.
-- **Uses:** find similar micrographs · de-duplicate before splitting · pick diverse images to label · flag OOD frames.
-- **Diagnose:** linear probe vs random-init; inspect neighbours; colour the 2-D map by **nuisance** (session, detector).
-- **A pretty 2-D map is not evidence — trust the probe.**
-::::
+::: {.notes}
+- Procedure: show the cases, give two minutes, then reveal the answers one by one.
+- Case 1: 30 labels cannot train 25 million weights. The probe is convex and fast. The two comparisons cost nothing and tell you whether the pretraining helps at all.
+- Case 2: both causes give this curve. The red curve of our figure is the first cause. Check the learning rates of the parameter groups first, then `model.eval()` for the normalisation layers.
+- Case 3: an alternative with the same effect: sum the weights of the first layer over the three input channels and feed one channel. A new random first layer throws the best pretrained filters away.
+- Case 4: these are our numbers from the figure. It is the result of Yosinski and co-workers. The question to ask of any pretrained model: how far is its training data from mine?
+- Timing: 2 to 3 minutes.
+:::
+<!-- ===== Act 4. Simulate ===== -->
 
-:::: {.notes}
-- Recipe: embed the archive once; for a query return the top-$k$ by $\hat{\mathbf{h}}_q^\top\hat{\mathbf{h}}_n$ (exact for 10⁵ images; approximate nearest-neighbour indices beyond). Precision@k = fraction of the $k$ neighbours sharing the query's label.
-- What "similar" means is set by the pretraining: SimCLR with rotation augmentation retrieves grains at any orientation; an ImageNet embedding may retrieve by brightness or scale bar.
-- Leakage use: near-duplicate crops of one specimen in train and test inflate every metric (Week 4); nearest-neighbour search finds them. OOD use previews Week 11: distance to the nearest training embedding is a simple OOD score.
-- Colour-by-nuisance is the embedding version of Week 7's shortcut demo: if points cluster by session, the embedding encodes the instrument, not the material. "Pretty t-SNE, dead downstream" — Week 9 covers how latent maps mislead.
-- The random-init baseline: a random CNN already gets 0.51 precision@5 — only the improvement over that is due to pretraining. Also compare against hand-crafted Week 5 descriptors.
-- When foundation embeddings fail: diffraction patterns, spectra, atom-resolved lattices; labels defined by a scale or intensity the pretraining made invariant → pretrain in-domain or fine-tune.
-- Transition: "One more lever — spend the labels you do buy wisely."
-::::
+## {.act}
 
-<!-- ===== §8. Active learning and synthesis ===== -->
+::: {.act-kicker}
+Act 4 · Simulate
+:::
+::: {.act-question}
+Can we make the labels ourselves?
+:::
+::: {.xp data-xp="redline" data-focus="4"}
+:::
 
-## Active learning: label the most informative samples
+## Simulation: from the label to the image {data-station="4"}
 
-:::: {.columns}
-:::: {.column width="50%"}
-:::: {.incremental}
-1. **Seed** with 10–20 random labels (cold start).
-2. **Score** all unlabelled images by uncertainty.
-3. **Query** the most uncertain *and diverse* ones.
-4. **Retrain**, repeat.
-::::
-::::
-:::: {.column width="50%"}
-![Random (left) vs active (right) labelling: the same 50 labels, concentrated near the decision boundary.](img/active_learning_teaser.png){width="100%"}
-::::
-::::
+![Left: the real image B. Then three images from our simulator: a square lattice of Gaussian columns for the substrate, a darker film with a second sublattice, an amorphous layer. "Clean": one fixed set of parameters, no noise. "With variation": tilt, column width, contrast, thickness, blur and noise drawn at random for each image.](img/fig_sim.png){width="100%" fig-alt="Four image panels. The first is a real atomic-resolution image with a bright substrate on the left, a darker film and an amorphous layer on the right. The second is a clean simulated image with perfect columns and a flat grey layer. The third and fourth are simulated images with noise, texture and varying contrast that look similar to the real image."}
 
-:::: {.notes}
-- Active learning fits when labels, not images, are the bottleneck — exactly materials EM.
-- Uncertainty sampling: highest entropy / smallest margin. Diversity sampling: points unlike the labelled set. Best practice combines both.
-- Cold-start warning: with no labels, uncertainty is meaningless — seed randomly first. Batch-diversity trap: pure uncertainty in batches picks a tight cluster of near-identical hard cases.
-- 50 well-chosen labels can beat 500 random ones — not guaranteed; a high-leverage tool, not a free lunch.
-- EM anchor: 500 diffraction patterns from an automated TEM session, budget for 30 expert labels: run the model, label the 30 least confident, retrain, repeat. Combined with SAM-assisted annotation, clicks replace polygons.
-- The full workflow diagram is on a backup slide.
-- Transition: "Put it all together."
-::::
+::: {.claim}
+A person goes from the image to the label. A simulator goes from the *label to the image*: we place every column, so we know every class, exactly and for free.
+:::
 
-## Putting it all together: 30 labelled TEM frames, 5 000 unlabelled
+::: {.notes}
+- Purpose: introduce synthetic training data, with our own simulator next to the real image.
+- The idea: electron microscopy has something that most fields of machine learning do not have: a quantitative theory of how the image forms. If we know the structure, we can compute the image. Then we can make as many labelled images as we want.
+- Our simulator is simple on purpose: about 60 lines of NumPy, in `xp/prep/small8.py`. A square lattice with a = 0.38 nm. Substrate: bright columns at the corners of the cell, weak ones at the centres. Film: the same cell, darker, and the centre columns are almost as bright as the corner columns. This second sublattice is what makes the film look different. On the right an amorphous layer without columns. Each column is a Gaussian. A real project would use a multislice simulation of the known structure.
+- Panel 2, "clean": one fixed value for every parameter, no noise. A textbook picture.
+- Panels 3 and 4, "with variation": for each image we draw at random: a tilt of ±4°, the lattice constant ±5 %, the column width from 45 to 85 pm, all intensities, the film thickness, the position of the interface, a thickness ramp, a blur, the noise level and a background texture.
+- The labels: we run the column finder of Week 5 on the simulated image, as on a real one. A candidate within 60 pm of a column that we placed gets the class of that column. Every other candidate is a noise maximum: "no column". No person is involved. 40 images give about 25 000 labelled candidates; we have 1 354 real ones.
+- Ask: "The simulated images are not identical to the real one. What must be right, and what may be wrong?" Collect answers; the next slides test it.
+- The one point to land: in a simulation the label is the input and the image is the output. The labels are exact by construction.
+:::
 
-:::: {.incremental}
-0. **Split first** by specimen/session; de-duplicate with retrieval.
-1. **Backbone:** frozen DINOv2 / μSAM encoder, SSL on the 5 000 frames, or synthetic pretraining.
-2. **Diagnose:** neighbours, precision@k, nuisance-coloured map; probe vs random init.
-3. **Adapt:** linear probe first; LP→FT with differential LRs only if it beats the probe. Augment with the physics gate.
-4. **Spend labels wisely:** SAM-assisted annotation + active learning; repeat 3–4.
-5. **Report honestly:** held-out specimens, protocol and $N$ stated.
-::::
+## Build the image from the label {data-station="4"}
 
-:::: {.notes}
-- This is the synthesis of the lecture — every step maps to a section of today.
-- The U-Net and CNN architectures from Week 7 are unchanged. What changed is *how we initialise and train* them.
-- Validation hygiene overrides everything: a perfect pipeline with a leaky split produces a confidently wrong model. GroupKFold by specimen is the difference between a publishable number and a lie.
-- Miniproject template: students with their own EM data should follow exactly these steps.
-- Transition: "The notebook."
-::::
+::: {.xp data-xp="sim"}
+:::
 
-## Self-study notebook
+::: {.notes}
+- Purpose: let the students see what each simulator setting contains, and connect it with the result on the real image.
+- The setting. Left: a window of the real image B. Middle: an image that the browser simulates now, with the same model as the Python code. Right: the stored result: a CNN trained only on simulated images of each setting, tested on the real image B.
+- Demo, step 1: "clean". Switch the true classes to "show": every column that the simulator placed has its class, blue or orange. These are the free labels. In a clean image the column finder finds nothing else: no noise maxima. So the class "no column" has no example. Read the three bars at the bottom right: 98 %, 99 %, 0 %.
+- Demo, step 2: "+ noise". Press "new draw" a few times: only the noise changes. The lattice, the contrast and the interface stay.
+- Demo, step 3: "+ variation". Press "new draw" several times. Every image is another experiment: another tilt, another probe size, another film thickness, another dose. Ask: "Which of these looks most like the real image on the left?" None is identical. The real image lies somewhere *inside* the cloud of simulated images. That is the goal.
+- Demo, step 4: "variation, no film sublattice". The film now has only the corner columns, darker than the substrate. Ask before you show the bar: "The patch is standardised: mean 0, standard deviation 1. What does a film patch look like now?" Like a substrate patch.
+- Read the bars on the right for each setting; the next slide has them in large.
+- The one point to land: the simulator is a hypothesis about what the real images contain. Each button removes or adds one part of the hypothesis.
+:::
 
-:::: {.columns}
-:::: {.column width="60%"}
-**`notebooks/week08_embeddings_transfer.ipynb`**
+## Zero real labels: 96 % on the real image {data-station="4"}
 
-1. Three data roles: labelled simulator, unlabelled "real" pool, few real labels + test set
-2. Backbone A: supervised on the Voronoi simulator
-3. Backbone B: **SimCLR from scratch** — NT-Xent in 6 lines, no zoom
-4. PCA maps + **kNN retrieval**, precision@k
-5. **Scratch vs linear probe vs LP→FT** for N = 9…300
-::::
-:::: {.column width="40%"}
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ECLIPSE-Lab/public_presentations/blob/main/data_science_for_em/notebooks/week08_embeddings_transfer.ipynb)
+![A CNN trained only on simulated images (40 per setting, about 25 000 labelled candidates, 5 seeds), tested on the 580 real candidates of image B. Left: accuracy. Right: the share of each true class that the network finds.](img/fig_simgap.png){width="100%" fig-alt="Left: five bars of accuracy on the real image: clean simulation 89.8, with noise 91.6, with variation 96.2, variation without the film sublattice 64.0 with a large error bar, variation without the amorphous layer 96.1 percent. Right: grouped bars per class: the clean simulation finds no candidate of the class no column; without the film sublattice the substrate class falls to 48 percent."}
 
-- CPU only, a few minutes.
-- Try: zoom augmentation in SimCLR; naive FT vs LP→FT.
-::::
-::::
+::: {.claim}
+Right variation: *96.2 %* without one real label (all 1 354 real labels: 97.6 %). Clean: 89.8 %, and the class "no column" is never found. One feature left out: *64 %*.
+:::
 
-:::: {.notes}
-- Numbers: precision@5 random 0.51 · SimCLR 0.67 · sim 0.72; at N = 300 scratch 0.62 · SimCLR probe 0.82 · LP→FT 0.85. Optional section 6: frozen ImageNet ResNet-18 features (off by default). No downloads.
-- Stress the zoom "try this yourself": students see with their own eyes that the wrong augmentation deletes the information they need.
-- The label-efficiency plot comes from this notebook (same code and seed); `img/make_figures.py` redraws it.
-- Transition: "Summary."
-::::
+::: {.notes}
+- Purpose: the result of simulation-only training, and the anatomy of the sim-to-real gap.
+- All five networks have never seen a real image. Their test is the real image B.
+- Bar 1, clean: 89.8 ± 0.8 %. Look at the right panel: substrate 98 %, film 99 %, "no column" 0 %. A clean image has no noise maxima, so the training set has no example of the third class. All 51 real noise maxima are called "film". The network cannot know what the simulator never showed.
+- Bar 2, noise added, all other parameters fixed: 91.6 ± 3.5 %. Now the class "no column" exists: 93 % found. But the film falls to 81 %: the real film columns vary in contrast and width, the simulated ones do not.
+- Bar 3, every nuisance parameter drawn from a wide range: 96.2 ± 0.8 %. Film 98 %. With all 1 354 real labels the same network got 97.6 %. A simulator of 60 lines and no real label is within 1.4 points.
+- Bar 4, the same variation, but the film has no second sublattice: 64.0 ± 19.3 %. The right panel: the *substrate* falls to 48 %. In one of the five runs, 307 of the 311 real substrate columns are called "film". Without the sublattice, a standardised film patch and a standardised substrate patch look the same. The training labels then separate two classes by features that do not exist in real images.
+- Bar 5, no amorphous layer: 96.1 ± 1.2 %. "No column" found: 71 % against 73 %. This omission costs almost nothing here: the network sees enough noise maxima elsewhere. Not every omission hurts. You find out by a test like this one.
+- The remaining gap is in the class "no column": 73 %. The real noise maxima near the film are the hard cases, also for the real labels (Week 6).
+- This gap between simulated and real data has a name: the *sim-to-real gap*, or domain gap.
+- The one point to land: a network trained on simulations is exactly as good as the simulator's coverage of the real variation, and exactly as blind as its omissions.
+:::
 
-## Summary: the week in six points
+## Simulate the right variation, not more structures {data-station="4"}
 
-:::: {.incremental}
-1. **Labels, not pixels, are the bottleneck;** at $N\approx 50$ networks memorise shortcuts — grouped validation, split first.
-2. **Augmentation encodes physical invariances;** illegal transforms inject label noise or erase the signal.
-3. **Transfer = backbone + new head;** differential LRs, gradual unfreezing or LP→FT against catastrophic forgetting.
-4. **Synthetic data** transfers when the generator captures the task invariant and spans the nuisance variation.
-5. **SSL** pretrains on the unlabelled mountain (SimCLR, MAE, DINO); foundation models (DINOv2, SAM/μSAM) need in-domain adaptation.
-6. **Evaluate embeddings** with probe, precision@k and nuisance-coloured maps, against random init.
-::::
+::: {.columns}
+::: {.column width="50%"}
+1. **The feature of the task** must be in the model: here the second sublattice of the film.
+2. **Every nuisance** from a wide range: tilt, thickness, probe size, contrast, dose. The real image must lie *inside* the cloud.
+3. **What is not an object** must be there too: noise maxima, amorphous regions, contamination.
+4. **Test on real data.** A few real labels are always necessary: for the test.
 
-:::: {.notes}
-- Read out loud; ask students to name, for each point, the slide or notebook cell that demonstrated it.
-- Illegal examples to recall: EBSD rotation, DS flip, EELS intensity, zoom for size tasks. SimCLR = InfoNCE, augmentations are the labels; MAE = mask 75 %, reconstruct; DINO = EMA teacher, no negatives.
-- Transition: "The must-know list for the exam."
-::::
+::: {.claim}
+90 % → 96 % came from *variation*, with the same simple image model.
+:::
+:::
+::: {.column width="50%"}
+![A U-Net trained on simulated HRTEM images, applied to real images of Au nanoparticles; rows: weak → strong curation of the simulated database. From Rakowski et al. 2024 [@rakowski2024construction].](img/construction_zone_segmentation.png){height="640" fig-alt="A grid of HRTEM images of gold nanoparticles with segmentation masks from networks trained on simulated data; the masks improve from the top row to the bottom row"}
+:::
+:::
+
+::: {.notes}
+- Purpose: turn the five bars into rules, and show a published case from electron microscopy.
+- Rule 1: the simulator must contain the feature that defines the classes. This needs knowledge of the specimen. If you do not know that the film has a second sublattice, you cannot simulate the task. Simulation moves the expert's work from labelling to modelling.
+- Rule 2: for everything that is *not* the task, do not try to hit the one true value. You do not know the exact thickness, defocus or tilt of the real image. Draw each from a range that surely contains it. The network then learns to ignore these parameters. In robotics this is called domain randomisation [@tobin2017domain]. Our numbers: fixed values 91.6 %, random values 96.2 %.
+- Rule 3: the background is a class. A detector for particles must see empty support film, contamination and ice during training, or it finds particles everywhere.
+- Rule 4: you cannot validate a simulator with simulated data. The 96.2 % is a number only because image B has real labels.
+- The figure on the right: Rakowski and co-workers built a pipeline, Construction Zone, that makes atomic models of nanoparticles on a substrate, simulates HRTEM images with a physical image model, and trains a U-Net [@rakowski2024construction]. Their result is the same as ours, at a much larger scale: what you put into the simulated database, the range of thickness, defocus, dose and structures, decides the performance on real images.
+- More cases: Madsen and co-workers trained a network on simulated images to find atom columns in real HRTEM images [@madsen2018deep]; Lin and co-workers published a large simulated library for atom segmentation [@lin2021temimagenet].
+- Ask: "Your simulated training set gives 99 % on simulated test images. What do you know?" That the network learned the simulator.
+- The one point to land: a few thousand images of the right variation are worth more than a million images of one condition.
+:::
+
+## Simulation plus a few real labels {data-station="4"}
+
+| real labels | CNN from scratch | simulation, then fine-tuned on the real labels |
+|---|---|---|
+| 0 | — | **96.2** ± 0.8 % |
+| 6 | 85.9 ± 6.7 % | 95.7 ± 3.1 % |
+| 12 | 88.8 ± 5.6 % | 96.8 ± 1.0 % |
+| 24 | 91.7 ± 4.3 % | **97.8** ± 0.4 % |
+| 96 | 94.7 ± 2.6 % | 98.1 ± 0.4 % |
+| 1 354 | 97.6 ± 0.8 % | 98.0 ± 0.1 % |
+
+::: {.claim}
+24 real labels after the simulation beat 1 354 real labels alone. And the spread between draws falls from ± 4.3 to ± 0.4 points.
+:::
+
+::: {.notes}
+- Purpose: combine the two sources. The simulation is the pretraining; the real labels close the gap.
+- The method: take the network that was trained on the simulated images with variation. Fine-tune all its weights on the N real labels, with a small learning rate and the augmentations of Act 2. This is the protocol of Act 3; the "source task" is now our own simulator.
+- Read the rows. 0 real labels: 96.2 %. 6 real labels: 95.7 ± 3.1 %: no gain; six labels pull the network a little towards one draw. 12: 96.8 %. 24: 97.8 ± 0.4 %. More labels change nothing: 98.0 % with all.
+- Compare with the left column. To reach 96 % from scratch you need about 190 labels. After the simulation you need none.
+- The second effect is as important: the spread. From scratch with 24 labels, the ten draws differ by ± 4.3 points. After the simulation: ± 0.4. The simulation fixes most of the function; the labels only adjust it. Which 24 columns you label hardly matters any more.
+- What the real labels repair: the things that the simulator does not model. Here mostly the class "no column".
+- A frozen probe on the simulation-trained network is worse than fine-tuning: 91.5 % with 6 labels, 93.6 % with 24, 96.9 % with all. The embedding of the simulated task is good, but not perfect for the real data; fine-tuning moves it.
+- If simple fine-tuning is not enough, there are methods that translate simulated images into the style of real ones, for example CycleGAN, or that train the features to be the same for both domains. Try realistic noise, augmentation and a few real labels first.
+- The one point to land: simulate first, then spend your few real labels on the gap and on the test.
+:::
+
+## Checkpoint: simulation {data-station="4"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. A network trained on clean simulations never predicts "no column". Why? [→ The class is **not in its training data**: a clean image has no noise maxima.]{.fragment}
+2. You do not know the thickness of your specimen. Which thickness do you simulate? [→ **A range** that surely contains it: the network must learn to ignore the thickness.]{.fragment}
+3. Simulated test images: 99 %. Real images: 64 %. Name the two most likely causes. [→ The simulator **omits a feature** that separates the classes, or the real images lie **outside the range** of the simulated nuisance parameters.]{.fragment}
+4. You have a simulator and 24 real labels. How do you use the 24? [→ Some for **fine-tuning**, and some, from another image, for the **test**. Never all for training.]{.fragment}
+
+::: {.notes}
+- Procedure: show the cases, give two minutes, then reveal the answers one by one.
+- Case 1: our clean simulator, 0 % of the class found. The general form: a classifier can only choose among the classes that its training set contains. "Unknown" is not a class unless you make it one.
+- Case 2: rule 2 of the last slide. The alternative, to measure the thickness of every image first, is a second experiment.
+- Case 3: our fourth bar is the first cause. The second cause in practice: the real image is noisier, thicker or more blurred than anything in the simulated set.
+- Case 4: the temptation is to use all 24 for fine-tuning, because the table says that 24 are enough. Then the 97.8 % is a hope, not a measurement.
+- Timing: 2 to 3 minutes.
+:::
+
+<!-- ===== Act 5. Self-supervise ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 5 · Self-supervise
+:::
+::: {.act-question}
+Can the unlabelled images teach?
+:::
+::: {.xp data-xp="redline" data-focus="5"}
+:::
+
+## Pretext tasks: the labels come from the data {data-station="5"}
+
+| pretext task | input → target | what the network must learn |
+|---|---|---|
+| predict the rotation | an image turned by 0°, 90°, 180° or 270° → which one? | the orientation of structures |
+| fill in the gaps (masked autoencoder) | an image with hidden patches → the hidden pixels | what fits where: context |
+| contrast (SimCLR) | two changed copies of one image → "the same image or not?" | what does *not* change |
+| follow a teacher (DINO, BYOL) | one copy → the output of a slow teacher network for another copy | the same, without comparisons |
+
+::: {.claim}
+*Self-supervised learning:* invent a task whose answer is in the data. Train the backbone on it with all unlabelled images. Then give the backbone the few real labels.
+:::
+
+::: {.notes}
+- Purpose: define self-supervision and show that it is a family of tasks, not one method.
+- The situation: 86 images without labels, 296 955 candidates. Act 3 used the labels of other people on other images. Act 4 used a model of the physics. Now: our own images, of our own specimens, with no label at all.
+- The idea: make a task for which you can compute the right answer from the image itself. Such a task is called a *pretext task*. Nobody needs the answer. We want the features that the network builds to solve it.
+- Row 1, rotation prediction: turn the image by a multiple of 90° and ask the network by how much. To answer, it must know what "upright" structures look like. Ask: "For which micrographs does this task make no sense?" For any image without a preferred direction: a lattice with fourfold symmetry looks the same after 90°. The task has no answer there. A pretext task also is a claim about the data.
+- Row 2, masked autoencoder: hide most of the image; the network must paint the hidden part. To do that it must know that a lattice continues, and where an interface is.
+- Row 3, contrastive learning: the method of the next four slides.
+- Row 4, self-distillation: a student network must give the same output as a slowly moving copy of itself for a different view. DINOv2 of Act 6 is trained this way.
+- Two stages, always: (1) pretraining without labels on the pretext task; (2) the *downstream* task with the few labels: a linear probe or fine-tuning, the protocols of Act 3.
+- The one point to land: in self-supervision the task design replaces the labelling.
+:::
+
+## SimCLR: two views of one candidate {data-station="5"}
+
+::: {.columns}
+::: {.column width="64%"}
+![Six candidates from images without labels (top row). Below: two random *views* of each: a rotation by any angle, a mirror, a shift by up to 60 pm.](img/fig_views.png){width="100%" fig-alt="Three rows of six small image patches. The first row shows six patches of atomic-resolution images. The second and third rows show each patch rotated, mirrored and shifted in two different random ways."}
+:::
+::: {.column width="36%"}
+![The SimCLR framework: two augmentations of $x$, one encoder $f$, one projector $g$. Chen et al. 2020, Fig. 2 [@chen2020simclr].](img/simclr_framework_fig2.png){width="100%" fig-alt="A diagram: an image x gives two augmented views, each goes through the encoder f to a representation h and through the projector g to z; the two z are pulled together"}
+:::
+:::
+
+::: {.claim}
+The two views of one candidate are a *positive pair*: their embeddings must agree. All other views in the batch are *negatives*: they must differ.
+:::
+
+::: {.notes}
+- Purpose: introduce the parts of SimCLR [@chen2020simclr] on our data.
+- The left figure. Top row: six candidates of the column finder, from six images of the pool. No label; we do not know which are film columns. Rows 2 and 3: two random views of each. A view here is a random rotation by any angle, a random mirror, and a random shift by up to one sample, 60 pm. These are the geometric changes that Act 2 allowed for this task.
+- The right figure, the pipeline. The same encoder f takes both views. f is the patch CNN of Week 7 with 23 296 weights; its output h has 64 numbers: the embedding. A small projector g, two linear layers, maps h to z with 32 numbers. The loss acts on z.
+- The task: in a batch of N candidates there are 2N views. For each view, find its partner among the 2N − 1 others. To succeed, the network must give the same z to a patch and to its rotated, mirrored, shifted copy, and a different z to other patches. So z must describe *what is in the patch*, and must ignore *how the patch was cut*.
+- After training we keep f and throw g away. Reason: z is trained to ignore everything that the views change. h, one step before, still holds more information, and it gives better probes. This is an empirical result of the SimCLR paper.
+- Ask: "A film column and another film column from a different image are negatives of each other. Is that a problem?" It is a known weakness: the loss pushes them apart although they are the same class. In practice the method still works, because the two views of one patch are much more alike than two different film columns.
+- The one point to land: SimCLR turns "these two patches are the same thing" into a training signal that needs no label.
+:::
+
+## The contrastive loss: InfoNCE {data-station="5"}
+
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Similarity** of two views: the cosine $\;s_{ik}=\dfrac{\mathbf z_i^{\top}\mathbf z_k}{\lVert\mathbf z_i\rVert\,\lVert\mathbf z_k\rVert}\in[-1,1]$
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **A classification:** which of the other $2N-1$ views is the partner $j$ of view $i$? $\quad p_{ij}=\dfrac{\exp(s_{ij}/\tau)}{\sum_{k\neq i}\exp(s_{ik}/\tau)}$
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Loss:** $\;\ell_{i,j}=-\log p_{ij}$: the cross-entropy of Week 6, averaged over all $2N$ views.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Chance level:** all similarities equal $\Rightarrow \ell=\ln(2N-1)$. For $N=512$: $\ln 1023=6.93$.
+:::
+:::
+
+```python
+def nt_xent(z, tau=0.2):                    # rows i and i + N of z: two views of one candidate
+    z = F.normalize(z, dim=1)
+    s = z @ z.T / tau                       # all cosine similarities, divided by the temperature
+    s.fill_diagonal_(float("-inf"))         # k != i: a view is not its own partner
+    N = len(z) // 2
+    partner = torch.cat([torch.arange(N, 2 * N), torch.arange(0, N)])
+    return F.cross_entropy(s, partner)      # a (2N - 1)-way classification
+```
+
+::: {.notes}
+- Write the formula on the board while the fragments appear. The names: InfoNCE, or NT-Xent, "normalised temperature-scaled cross-entropy".
+- Step 1: the cosine similarity. Only the direction of z counts, not its length. All z lie on a sphere.
+- Step 2: this is a softmax, the same as for a classifier. The "classes" are the 2N − 1 other views. The "logits" are the similarities divided by the temperature τ.
+- Step 3: the loss is small when the partner has the highest similarity by a clear margin. The numerator pulls the positive pair together. The denominator pushes all other views away. Both parts are necessary; the collapse slide shows what happens without the denominator.
+- Step 4: the number to remember when you watch a training. If the network knows nothing, every view is equally likely: the loss is ln(2N − 1). With our batch of 512 candidates: 6.93. A loss at this level means: nothing learned. The first log line of a SimCLR run must show this number; it is a free unit test.
+- The temperature τ: it sets how sharp the softmax is. Small τ: only the most similar negatives count, the "hard" ones. Large τ: all negatives count a little. Typical values are 0.1 to 0.5; we use 0.2. The next slide lets you move it.
+- The code: eight lines. Note that one matrix product gives all similarities. A larger batch gives more negatives for free; this is why SimCLR likes large batches.
+- The one point to land: contrastive learning is a classification where the classes are the images themselves.
+:::
+
+## Find the partner: the contrastive loss on real patches {data-station="5"}
+
+::: {.xp data-xp="simclr"}
+:::
+
+::: {.notes}
+- Purpose: the students see the loss as a matrix of similarities, on real patches without labels, before and after training.
+- The setting. Left: eight candidates from the pool, two views of each: 16 patches. Centre: the 16 × 16 matrix of cosine similarities of z. The outlined cells are the partners. Right: for one view, the softmax over the other 15 views and its loss.
+- Demo, step 1: encoder with random weights. The matrix has one colour: every view has a cosine similarity near 1 with every other view. A random network sends all patches in almost the same direction. Click a row: the probability is spread evenly over the 15 bars. The mean loss is 2.70; the chance level is ln 15 = 2.71.
+- Demo, step 2: switch to the trained encoder. The outlined cells light up. In the first draw the partner is the best match for 13 of the 16 views. The mean similarity of the partners is 0.95, of all other pairs 0.25. The loss falls to 0.95.
+- Demo, step 3: press "new views" several times. The patches turn and flip; the matrix stays almost the same. That is the invariance that the loss asked for.
+- Demo, step 4: look for a bright cell that is *not* outlined: two different candidates with a high similarity. Compare their patches on the left: they show the same kind of column. The network groups them although nobody told it to. This is where the classes come from.
+- Demo, step 5: the temperature. Move τ to 0.05: the softmax of the selected row becomes one sharp bar; small differences in similarity decide. Move τ to 1: the bars become flat, the loss goes towards the chance level, with the same embedding. τ is the unit in which the loss measures similarity.
+- Ask: "Here the batch has 8 candidates. The training used 512. What changes?" The chance level, ln 1023 = 6.93, and the task is harder: with 1 023 other views there are many that look alike.
+- The one point to land: nothing in this picture is a label, and still the trained matrix has the structure of the classes.
+:::
+
+## 296 955 candidates, no label {data-station="5"}
+
+![SimCLR on the candidates of the 86 unlabelled images (4 000 steps, 512 candidates per step, τ = 0.2). Left: the loss. Middle: a linear probe with all labels on the frozen encoder, computed every 100 steps. Right: the spread of the embedding (1: the embeddings point in all directions; 0: they are all equal). Red: the same training without negatives.](img/fig_simclr.png){width="100%" fig-alt="Three panels against the training step. The loss falls from 6.93 to 3.3. The probe accuracy rises from 96.7 to 98.8 percent with negatives and falls from 95 to 83 percent without negatives. The spread of the embedding rises to 0.47 with negatives and falls to 0.01 without."}
+
+::: {.claim}
+The loss falls from 6.93 to 3.30, and the frozen encoder gets better: with 24 labels *93.9 %* instead of 87.7 % for random weights. Without negatives the embedding collapses within 100 steps.
+:::
+
+::: {.notes}
+- Purpose: the training run, its check, and the failure mode.
+- The run: 4 000 steps, each with 512 candidates from 16 images, two views each. About 2 million candidates in total: each of the 296 955 about seven times. Two and a half minutes on one GPU. No label is used; the probe in the middle panel only watches.
+- Left: the loss starts at 6.93. This is ln 1 023, the chance level: the free unit test of the last slide passes. It ends at 3.30. In words: the network gives the true partner a probability of about 4 % among 1 023 views; chance is 0.1 %.
+- Middle, green: a linear probe on the frozen encoder with all 1 354 labels: 96.7 % for the random weights at the start, 98.8 % at the end. The largest gain is where labels are few. Probe with 12 labels: 85.1 % → 90.3 %. With 24: 87.7 % → 93.9 %. With 48: 92.9 % → 96.1 %. With 6 labels the gain is small: 79.0 % → 82.5 %, with a spread of ± 9.5.
+- Honest comparison: the CNN trained from scratch on the same labels got 85.9 %, 88.8 %, 91.7 %, 95.1 %. With 6 labels the frozen SimCLR encoder is *worse*; from 12 labels on it is better. Act 6 shows what happens when we fine-tune it.
+- Red: the same training, but the loss has only the numerator: "make the two views alike". The loss reaches its minimum, −1, at once. The right panel shows how: the spread of the embedding falls from 0.12 to 0.01 within 100 steps. All patches get the same vector. Two equal vectors are perfectly alike. The probe falls from 94.7 % to 83.4 %. This is *collapse*.
+- The negatives prevent it: the denominator of the loss says that different patches must differ.
+- Ask: "The loss of the red run is perfect. How would you notice the collapse without labels?" Monitor the spread of the embedding, or its rank. A second free test.
+- The one point to land: watch three numbers in a self-supervised run: the loss against its chance level, the spread of the embedding, and a probe.
+:::
+
+## The views are the labels {data-station="5"}
+
+![Linear probes with 48 labels on three frozen encoders: SimCLR with geometric views (the run of the last slide), SimCLR with geometric views plus intensity ramp, noise and blur, and random weights. Tested on image B as recorded and after three changes. Mean and standard deviation over 10 draws.](img/fig_invariance.png){width="74%" fig-alt="Four groups of three bars. As recorded: 96, 93 and 93 percent. Rotated by 45 degrees: 96 percent for geometric views, 53 for the views with intensity changes, 24 for random weights. Intensity ramp: 87, 84, 74. Noise: 86, 90, 87."}
+
+::: {.claim}
+Rotations in the views: *96 %* on rotated patches; random weights: 24 %. What the views change, the embedding learns to ignore. So choosing the views is the labelling.
+:::
+
+::: {.notes}
+- Purpose: show that the choice of views decides what the embedding keeps, and be honest about a result that we did not expect.
+- Green, the run of the last slide: views with rotation, mirror and shift. The probe never saw a rotated patch; its 48 labelled patches are as recorded. On test patches rotated by 45° it gets 95.5 %. A probe on random weights: 23.7 %. The CNN from scratch of Act 1: 36.7 %. The invariance was learned from the unlabelled images and passed on to the classifier.
+- The green encoder is not robust to what its views did not change: intensity ramp 86.6 %, noise 85.9 %.
+- Yellow: we added an intensity ramp, noise and blur to the views, and trained three times longer. As expected, the probe is more stable against noise: 90.5 %. A direct measure: the cosine between the embedding of a patch and of its noisy copy rises from 0.84 to 0.93; for the ramp from 0.32 to 0.57.
+- Not as expected: on the patches as recorded the probe falls from 96.1 % to 92.7 %. And on rotated patches it gets only 52.9 %, although these views contain the same rotations. The cosine between a patch and its rotated copy is 0.10, against 0.64 for the green encoder.
+- What we can say. The loss acts on z, after the projector. It forces z to ignore the views; it does not force h. The SimCLR paper reports the same: h still contains information about the transformation that z has lost [@chen2020simclr]. In the yellow run the projector did the work for the rotation. Why here and not in the green run, we do not know. We did not hide this run.
+- The practical lesson is the lesson of Act 2: each change in the views removes information from the embedding, and the task may need it. More views are not better. Choose them by the physics, and measure the result with targeted tests.
+- One more run: views with a zoom of 0.5 to 2. With 6 labels the probe gets 78.9 % against 82.5 %; from 48 labels on there is no difference.
+- The one point to land: in contrastive learning the designer of the views decides what "the same" means. That is a labelling decision, made once for all images.
+:::
+
+## Without negatives: MAE and DINO {data-station="5"}
+
+::: {.columns}
+::: {.column width="52%"}
+![The pretext task of a masked autoencoder on a window of an unlabelled image: the network sees a quarter of the patches (right) and must paint the rest.](img/fig_mae.png){width="100%" fig-alt="Left: a window of an atomic-resolution image with a grid of 14 by 14 patches. Right: the same window where about three quarters of the patches are hidden."}
+:::
+::: {.column width="48%"}
+| method | what prevents the collapse |
+|---|---|
+| **SimCLR** | negatives: other images must be far away |
+| **MAE** | a target that differs for every image: the hidden pixels |
+| **DINO, BYOL** | a slow *teacher* copy of the network, centring and sharpening |
+
+::: {.claim}
+Collapse, "all inputs → one vector", solves "make two views alike" perfectly. Every method needs one part that makes it impossible.
+:::
+:::
+:::
+
+::: {.notes}
+- Purpose: two other families of self-supervision, sorted by one question: what stops the collapse?
+- SimCLR needs many negatives, so large batches, and it treats two patches of the same class as enemies. Two families avoid negatives.
+- Masked autoencoder, MAE [@he2022mae]: cut the image into patches, hide about 75 % of them, give the rest to a transformer, and train it to reconstruct the hidden pixels. The figure shows the task on one of our images: 14 × 14 patches of 320 pm. The loss is a mean squared error on the hidden patches. A collapse is impossible: a constant output does not reconstruct different images. For a lattice the task looks easy, continue the pattern; it becomes informative at defects and interfaces. In practice MAE features are strong after fine-tuning and weaker as frozen features for a linear probe.
+- Why 75 %? An image is redundant. If you hide a little, the network can copy from the neighbours. A large hidden share forces it to use the structure.
+- DINO [@caron2021dino] and BYOL [@grill2020byol]: two networks. The student gets one view. The teacher gets another view; its weights are a slow moving average of the student's weights (EMA), and it gets no gradient. The student must predict the teacher's output. No negatives. What stops the collapse here is a combination of tricks: the teacher moves slowly, its outputs are centred, so that no single output can win for all images, and sharpened. It is less obvious than a denominator, and it works very well: DINOv2 [@oquab2023dinov2], the model of the next act, is trained this way together with a masking task.
+- One line on the connection to microscopy: MAE-type training is close to what we do when we denoise or inpaint a scan, and the pool of the last slides could feed any of the three methods.
+- If you are late: show the table only.
+- The one point to land: self-supervised methods differ in their pretext task, but all of them are built around the same danger.
+:::
+
+## Checkpoint: self-supervision {data-station="5"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. A SimCLR batch has $N=256$ images. Which loss must the first log line show? [→ $\ln(2N-1)=\ln 511=$ **6.24**.]{.fragment}
+2. After training you have $f$ and $g$. Which do you keep, and why? [→ **$f$.** The loss makes $z=g(h)$ blind to the views; $h$ keeps more information for the later task.]{.fragment}
+3. The loss of your run is at its minimum after 50 steps and a probe is at the level of the largest class. What happened, and which number would have shown it? [→ **Collapse.** The spread of the embedding: it goes to 0.]{.fragment}
+4. You want an embedding for a strain analysis: the lattice spacing matters. Which change must *not* be in the views? [→ **Zoom:** the embedding would learn to ignore the spacing.]{.fragment}
+
+::: {.notes}
+- Procedure: show the cases, give two minutes, then reveal the answers one by one.
+- Case 1: with 256 images there are 512 views; each has 511 candidates for its partner. A first loss far from 6.24 means a bug: a wrong mask on the diagonal, a wrong temperature, a wrong pairing.
+- Case 2: the result of the SimCLR paper and of our third figure. The projector is a buffer between the embedding and the loss.
+- Case 3: our red curve. A probe needs labels; the spread of the embedding does not.
+- Case 4: the rule "the views are the labels" turned into a design decision. The same holds for rotation when the orientation matters, and for intensity when the contrast is quantitative. It is the table of Act 2 again.
+- Timing: 2 to 3 minutes.
+:::
+
+<!-- ===== Act 6. Probe ===== -->
+
+## {.act}
+
+::: {.act-kicker}
+Act 6 · Probe
+:::
+::: {.act-question}
+How good is an embedding?
+:::
+::: {.xp data-xp="redline" data-focus="6"}
+:::
+
+## Foundation models: pretrained once, used by many {data-station="6"}
+
+![Image B through DINOv2 (ViT-S/14, 22 million weights, trained without labels on 142 million photographs). Middle: one token for every 93 pm; its first three principal components as red, green, blue. Right: k-means with three clusters on the tokens; dashed: the zone boundaries of Week 5.](img/fig_dino.png){width="100%" fig-alt="Three panels: the atomic-resolution image B; a colour map of the same size where the substrate is red, the film blue and the amorphous layer green; a map of three clusters that follow the three regions, with a ragged boundary between film and amorphous layer."}
+
+::: {.claim}
+DINOv2 never saw a micrograph. Three clusters of its tokens agree with substrate, film and amorphous layer for *89 %* of the image, without one label.
+:::
+
+::: {.notes}
+- Purpose: define a foundation model and show one on our image.
+- A *foundation model* is a large network, pretrained once on very broad data, usually with self-supervision, and then used for many tasks by prompting, probing or fine-tuning. Examples for images: DINOv2 [@oquab2023dinov2], self-distillation on 142 million photographs; CLIP [@radford2021clip], images and their captions; SAM, the next slide.
+- What we did: DINOv2 in its small version, a vision transformer with 22 056 576 weights. It cuts the image into patches of 14 × 14 pixels and returns one vector of 384 numbers per patch: a *token*. We enlarged image B three times, so one token covers 93 pm; 107 × 107 tokens. No training, no label, one forward pass.
+- Middle panel: a PCA of the tokens (Week 3); the first three components as colours. The three regions have three colours. Inside the substrate the lattice is visible: the tokens also know where in the unit cell they are.
+- Right panel: k-means with three clusters on the tokens. Compare with the zone boundaries of Week 5, the dashed lines: 88.7 % of the tokens are in the right zone. The substrate is almost perfect; the border between film and amorphous layer is ragged.
+- Why can a network trained on photographs do this? The same reason as in Act 3: it has learned textures, periodicity and edges, and our three regions differ in exactly that.
+- As a frozen backbone for our patch task, with a linear probe: 87.6 % with 6 labels, 91.5 % with 12, 93.7 % with 48, 96.7 % with all. Our own SimCLR encoder has 23 296 weights, about 950 times fewer, and saw only our 86 images: 82.5 %, 90.3 %, 96.1 %, 98.8 %. The large general model wins with 6 labels; the small in-domain model wins from 24 labels on.
+- Ask: "89 % without labels: is the segmentation problem solved?" No. Three clusters is a number that we chose because we know the answer, and 11 % of the image is wrong, at the interface that we care about. Next week.
+- The one point to land: a general pretrained model is a strong first try that costs one forward pass. Try it before you train anything.
+:::
+
+## Segment Anything, and its microscopy version {data-station="6"}
+
+![µSAM: Segment Anything fine-tuned for microscopy, with a napari tool for interactive and automatic segmentation. Right: the default model against the fine-tuned model for light microscopy (top) and electron microscopy (bottom). Archit et al., *Nature Methods* [@archit2025usam].](img/usam_fig1_overview.png){width="72%" fig-alt="An overview figure of the micro-SAM tool: a diagram of the interactive, automatic and fine-tuning workflows, and example segmentations of cells and organelles where the fine-tuned model is better than the default model"}
+
+::: {.claim}
+SAM: click on an object, get its mask. Out of the box it is mediocre on EM images; fine-tuned on microscopy it is good. *Report both numbers side by side.*
+:::
+
+::: {.notes}
+- Purpose: the foundation model that the students will most likely use themselves, and the rule for reporting it.
+- Segment Anything, SAM [@kirillov2023sam]: a model for *promptable* segmentation. Input: an image and a prompt: a click, a box. Output: a mask of the object under the prompt. It was trained on 11 million photographs with more than a billion masks.
+- The architecture explains the speed: a heavy image encoder runs once per image and gives an embedding; a light decoder turns each prompt into a mask in milliseconds. So you can click around in an image and get masks at once.
+- Its use in microscopy: a fast annotation tool. Instead of painting a mask, you click. The labels of an afternoon take minutes.
+- The limit: SAM was trained on photographs of everyday objects. On electron micrographs, with low contrast, noise and objects without a closed outline, its masks are often wrong when it is used as it is: "zero-shot".
+- µSAM [@archit2025usam] fine-tuned SAM on microscopy data, light and electron, and built a napari tool around it. The right part of the figure compares the default and the fine-tuned model: the fine-tuned model is clearly better. This is Act 3 for a foundation model: the pretrained weights are a start, the domain needs its own data.
+- The rule: when you use a foundation model, state how. "Zero-shot": no training on your data. "Probed": a linear layer on frozen features. "Fine-tuned": weights changed, with how many labelled images. And show the zero-shot number next to the adapted one, so that a reader can see what the model brought and what your data brought.
+- If you are late: say the claim and go on.
+- The one point to land: a foundation model accelerates annotation and gives a baseline; it does not remove the need for a test on your own data.
+:::
+
+## The ladder: every method against the number of labels {data-station="6"}
+
+![Accuracy on image B against the number of labelled columns for all methods of today. Solid: all weights trained on the labels. Dashed: frozen backbone with a linear probe. Band: ± one standard deviation of the CNN from scratch. Star: trained on simulated images only. (* this backbone sees the patch at a finer sampling of 30 pm.)](img/fig_ladder.png){width="100%" fig-alt="Eight curves of accuracy against the number of labels from 6 to 1354. With 6 labels the curves range from 79 percent for a random frozen network to 96 percent for the simulation-pretrained network. With all labels all curves lie between 96.7 and 99.1 percent."}
+
+::: {.claim}
+With 6 labels the methods span *79 % to 96 %*. With 1 354 labels: 97 % to 99 %. Prior knowledge counts when labels are few. Always state the protocol and $N$.
+:::
+
+::: {.notes}
+- Purpose: the summary figure of the lecture. Every method on one axis.
+- Start at the right edge: all labels. Everything is between 96.7 % and 99.1 %. If you only compare methods with all labels, you conclude that they are all the same.
+- Now the left edge, 6 labels. Random CNN with a probe: 79.0 %. SimCLR with a probe: 82.5 %. CNN from scratch: 85.9 %. DINOv2 with a probe: 87.6 %. ImageNet stem with a probe: 88.3 %. From scratch with augmentation: 89.9 %. SimCLR, then fine-tuned: 90.7 %. Simulation, then fine-tuned: 95.7 %. And the star: simulation only, no real label, 96.2 %.
+- 12 labels: from scratch 88.8 %; with augmentation 93.0 %; SimCLR fine-tuned 95.7 %; simulation fine-tuned 96.8 %.
+- Read it as a label saving. To reach 95 %: from scratch about 48 labels; SimCLR and fine-tuning 12; simulation none.
+- Frozen against fine-tuned, the two green curves: the probe on the SimCLR encoder is below the fine-tuned version up to 96 labels, and above it with all labels: 98.8 % against 97.7 %. The textbook rule "probe for few labels, fine-tune for many" does not hold on this task with this small encoder. Fine-tuning here starts from the probe and uses the augmentations of Act 2, which the probe cannot use. Measure; do not trust the rule.
+- The grey dashed curve: the same encoder with *random* weights and a probe. 97.1 % with all labels. This is the baseline that shows what pretraining adds: SimCLR lifts it by 3 to 6 points between 6 and 96 labels. Without this curve, "98.8 % with our self-supervised model" sounds better than it is.
+- DINOv2: good with 6 labels, the lowest curve with many. A general model against in-domain training.
+- The footnote: the ImageNet stem sees a finer sampling of the same window. It is the best curve from 24 labels on. Whether that is the pretraining or the sampling, this experiment cannot say.
+- Caveats for all curves: one task, one specimen, one test image, a small network. The order of the methods can differ on your data. The method of comparison is what transfers.
+- The one point to land: a number without its protocol and its number of labels is not a result.
+:::
+
+## Ask the embedding: which patches are alike? {data-station="6"}
+
+::: {.xp data-xp="retrieve"}
+:::
+
+::: {.notes}
+- Purpose: a second way to look into an embedding, without any classifier: nearest neighbours.
+- The setting. Left: image B; click a candidate: the query. Right: one row per embedding. Each row shows the ten training patches that are nearest to the query in that embedding. The frame colour is the class of the neighbour; a red corner marks a neighbour of another class than the query. At the end of each row: the hits for this query, and the mean precision@10 over all 580 queries.
+- Demo, step 1: a substrate column. Every embedding finds ten substrate columns. An easy class.
+- Demo, step 2: a film column in the middle of the film. Most rows are right. Look at the patches themselves: in the row "the 256 pixels" the neighbours have the columns at the same positions and in the same orientation as the query. In the SimCLR row they can be rotated or mirrored. The embedding has another idea of "alike".
+- Demo, step 3: press "no column". This is where the embeddings differ. Read the numbers at the end of the rows.
+- Demo, step 4: "next hard query" a few times. For each, ask: "Which row do you trust, and is the label of the query right?" Some hard queries are candidates at the interface whose label is uncertain. Retrieval is also a tool to find doubtful labels.
+- Uses of retrieval in the lab: find all images that look like this one; find near-duplicates before you split the data (the leak of Act 2); choose images that are far from everything labelled, to label next; flag an incoming image that is far from all training images.
+- The one point to land: an embedding is a definition of similarity. Look at what it puts next to each other before you trust a score.
+:::
+
+## Retrieval and precision@k {data-station="6"}
+
+::: {.deriv}
+::: {.dstep .fragment}
+[1]{.dnum} **Embed** every patch; scale each vector to length 1.
+:::
+::: {.dstep .fragment}
+[2]{.dnum} **Rank** all stored patches by the cosine similarity $\mathbf h_q^{\top}\mathbf h_i$ with the query $q$.
+:::
+::: {.dstep .fragment}
+[3]{.dnum} **Score:** precision@$k$ = the share of the first $k$ neighbours that have the class of $q$.
+:::
+::: {.dstep .fragment}
+[4]{.dnum} **Average** over all queries. No classifier, no training: the embedding alone.
+:::
+:::
+
+| embedding | the 256 pixels | random CNN | DINOv2 | CNN trained on simulations | CNN trained with all labels | SimCLR on the pool | ImageNet stem * |
+|---|---|---|---|---|---|---|---|
+| precision@10, all queries | 93.4 % | 93.7 % | 93.8 % | 94.8 % | 95.6 % | **97.2 %** | **97.9 %** |
+| queries of the class "no column" | 64 % | 76 % | 78 % | 86 % | 93 % | 91 % | 94 % |
+
+::: {.claim}
+Queries: the 580 candidates of image B. Stored patches: the 1 354 of images A, C and D. The labels only *score* the result.
+:::
+
+::: {.notes}
+- Purpose: the definition, and the numbers for the seven embeddings of the last slide.
+- Step 1: normalise, so that only the direction counts. Then the dot product is the cosine similarity.
+- Step 2: for a few thousand patches a full sort is instant. For millions there are approximate nearest-neighbour libraries.
+- Step 3: precision@k: of the k nearest neighbours, which share have the class of the query? k is small, 5 or 10: a user looks at the first results only.
+- Step 4: the queries here are the 580 candidates of image B; the stored patches are the 1 354 of A, C and D. The labels are used only to *score*, not to build anything.
+- The table, sorted from left to right. Pixels: 93.4 %. This looks high; it is carried by the substrate, 54 % of the queries and almost always right. The last row is the honest one: for the queries of the class "no column", pixels find 64 % neighbours of the same class.
+- Random CNN 93.7 %, DINOv2 93.8 %: on the whole no better than pixels, but better in the hard class.
+- SimCLR on the pool: 97.2 %, and 91 % in the hard class. Better than the encoder that was trained *with all labels* for the classification, 95.6 %. The supervised encoder only needs to put the classes on the right sides of three planes; the contrastive one was trained on distances.
+- ImageNet stem: 97.9 %, with the footnote of the ladder: a finer sampling.
+- Compare with the probes: DINOv2 with a probe and all labels gets 96.7 %, with retrieval 93.8 %. A probe can pick the useful directions of an embedding and ignore the rest; a distance uses all directions. An embedding can be good for one and mediocre for the other.
+- The one point to land: precision@k measures the geometry of an embedding directly. Report it per class.
+:::
+
+## A map is not evidence {data-station="6"}
+
+![The SimCLR embedding (64 numbers) projected on its first two principal components. Left: the 1 934 labelled candidates, coloured by class. Middle: the same points, coloured by image. Right: 5 160 candidates of the unlabelled pool, coloured by specimen.](img/fig_map.png){width="100%" fig-alt="Three scatter plots with the same axes. Coloured by class the points form three separate groups. Coloured by image the four colours are mixed in each group. The points of the unlabelled pool fill a larger region, with the three specimens in partly different areas."}
+
+::: {.claim}
+The colours of the four images look mixed. A linear probe still finds the *image* of a patch with 78 % (chance: 40 %). Colour every map by nuisance, and trust the probe, not the eye.
+:::
+
+::: {.notes}
+- Purpose: a warning about the most popular picture in papers on representation learning, with our own embedding.
+- Left: three clean groups: substrate, film, no column. This is the picture that gets published. It is true, and it is a projection: two components carry 69 % of the variance of 64 numbers.
+- Middle: the same points, coloured by the image that they come from. By eye the colours are mixed inside each group. Good: the embedding does not seem to sort by image.
+- Now the measurement. A linear probe that predicts the *image*, A, C or D, from the embedding: 77.5 % correct. The largest image has 40.3 % of the patches. So the embedding knows very well which image a patch comes from: its noise level, its sampling, its contrast. The map did not show it, because this information lies in other directions than the first two components.
+- For the other embeddings: pixels 86.8 %, ImageNet stem 83.5 %, DINOv2 90.3 %, random CNN 77.3 %, trained on simulations 65.2 %, trained with all labels 61.2 %. Every embedding carries the session. The one trained with labels and augmentation carries the least.
+- Why this matters: a classifier on such an embedding can use the session as a shortcut whenever the classes are unevenly spread over sessions (Week 7). In our data the classes are in every image, so we are safe here. A new data set may not be.
+- Right: the unlabelled pool, by specimen. It fills a much larger region than the labelled points: other substrates, other thicknesses, other zone axes. The encoder has seen structures that our three classes do not name. That is what "in-domain pretraining" means.
+- t-SNE and UMAP make even prettier maps than PCA, and they distort distances more. The rule is the same for all of them.
+- The one point to land: a 2-D map is a picture for a talk. The evidence is a probe: for the class, and for every nuisance you can name.
+:::
+
+## What an honest report contains {data-station="6"}
+
+| you write | not |
+|---|---|
+| "96.1 ± 2.7 % with a **linear probe** on **48 labels**, 10 draws" | "96 % accuracy" |
+| the same backbone with **random weights**: 92.9 % | only the pretrained result |
+| from scratch on the same labels: 95.1 % | only the best method |
+| tested on **another image**; the pretraining pool is listed | "we held out 20 % of the patches" |
+| rotated 45°: 95.5 %; intensity ramp: 86.6 %; noise: 85.9 % | only the standard test |
+| foundation model: **zero-shot** and **fine-tuned** | only the fine-tuned number |
+
+::: {.claim}
+Each line answers a question that a reader will ask. If a line is missing, assume the answer is the uncomfortable one.
+:::
+
+::: {.notes}
+- Purpose: the reporting rules of today on one slide, with our SimCLR result as the example.
+- Line 1: protocol, number of labels, spread. The three things that the ladder taught.
+- Line 2: the random-weight baseline. Here it shows that 3.2 of the 96.1 points come from the pretraining at 48 labels.
+- Line 3: the simple baseline. Here it shows that from scratch is one point behind. For this task with 48 labels, the honest sentence is: "self-supervised pretraining gives one point on the standard test and 59 points on rotated patches".
+- Line 4: the split. And one more thing that we must state about our own experiment: the pool of 86 images contains 36 other images of the same kind of specimen as the test image B, film on LaAlO₃. The four labelled files are not in the pool, and no label of B was used anywhere. But the encoder has seen the same kind of specimen without labels. For the question "does it work on my next image of this specimen?" that is the right setting. For "does it work on a new material?" it is not a test.
+- Line 5: the targeted tests of Acts 1 and 2. They are the numbers that differ most between methods.
+- Line 6: the rule of the SAM slide.
+- This list is also a reading guide. When you read a paper that claims a foundation model for microscopy, look for these six lines.
+- The one point to land: the value of a pretrained model is a difference between two measured numbers, under a stated protocol.
+:::
+
+## Checkpoint: probes {data-station="6"}
+
+::: {.claim}
+Two minutes, in pairs.
+:::
+
+1. A query has the class "film". Its 5 nearest neighbours: film, film, substrate, film, no column. Precision@5? [→ $3/5=$ **0.6**.]{.fragment}
+2. A paper: "Our self-supervised model reaches 98.8 % with a linear probe." Which two numbers do you ask for? [→ The **number of labels**, and the same probe on **random weights** (here: 97.1 %).]{.fragment}
+3. A t-SNE map of your embedding shows two clean clusters. They turn out to be Monday and Tuesday. What do you do? [→ Probe for the **session**; split the data **by session**; pretrain with views that vary what differs between the days.]{.fragment}
+4. 10 labels, a new specimen, no simulator. Your first three steps? [→ (1) A **test set** on another image. (2) A **frozen** pretrained backbone + probe, with augmentation. (3) The **random-weight** and from-scratch baselines.]{.fragment}
+
+::: {.notes}
+- Procedure: show the cases, give two minutes, then reveal the answers one by one.
+- Case 1: count the neighbours with the class of the query. The order inside the first five does not matter for precision@k.
+- Case 2: our own numbers. 98.8 % sounds like a strong claim for the pretraining. With the baseline at 97.1 % and 1 354 labels it is a small one. The strong claim is at 24 labels: 93.9 % against 87.7 %.
+- Case 3: the map did its job: it showed a problem. The repair is in the split and in the views, not in the map.
+- Case 4: there is no single right answer; ask for reasons. The order matters: the test set first, because without it no later step can be judged.
+- Timing: 2 to 3 minutes.
+:::
+
+<!-- ===== Wrap-up ===== -->
+
+## The red line, complete
+
+::: {.xp data-xp="redline" data-mode="summary"}
+:::
+
+::: {.notes}
+- Purpose: one picture of the 90 minutes.
+- Walk along the line. Few labels: six labels give 86 ± 7 %; the training score is 100 % and says nothing; a rotated scan gives 43 % even with all labels. Augment: an augmentation is a claim about the physics; it buys exactly the invariance that it shows; split first. Transfer: keep the backbone, replace the head; the early layers transfer; small steps for pretrained weights. Simulate: the label is the input, the image the output; simulate the variation, and test on real data. Self-supervise: two views of one patch get similar embeddings, other patches get different ones; the views are the labels; watch for collapse. Probe: a linear probe and precision@k measure an embedding; a map does not.
+- The arrow back: every method still needs a few real labels, for the test on a new image. That is where the first labels should go.
+- The three numbers of the first slide. 43 → 93 %: test patches rotated by 45°; 1 354 labels without augmentation against 6 labels with augmentation. Knowledge about a symmetry replaced the labels. 96 %: a CNN trained on simulated images only, tested on the real image; 90 % for a clean simulation, 64 % when the simulator leaves out the second sublattice of the film. 89 → 96 %: 12 labelled columns, from scratch against SimCLR on 296 955 unlabelled candidates and fine-tuning.
+- The honest summary of the ladder: with 6 labels the methods span 79 to 96 %; with all 1 354 labels they are within 97 to 99 %. Prior knowledge counts when labels are few.
+- Connection to the earlier weeks: noise models as augmentation (Week 2); PCA for the maps (Week 3); the split by group, bias and variance (Week 4); the column finder and invariant descriptors (Week 5); shortcuts (Week 6); the CNN, the U-Net and the intensity ramp (Week 7).
+- The one sentence for the way home: before you label more, ask what you already know: a symmetry, a pretrained network, a simulator, a disk of unlabelled images. Then measure what it was worth, with a stated protocol.
+:::
 
 ## Must-know for the exam
 
-:::: {.incremental}
-- $N\approx 50$ + $10^7$ parameters overfits; train–val gap, Grad-CAM; **split by specimen first, then augment**.
-- Augmentation legality: justify by physical symmetry; name an illegal case and why.
-- Feature extraction vs fine-tuning (labels × domain gap); $\eta_\text{backbone}\ll\eta_\text{head}$; catastrophic forgetting.
-- InfoNCE: positives, negatives, temperature, chance level $\log(2N-1)$.
-- Collapse remedies: negatives (SimCLR), reconstruction (MAE), EMA + centring/sharpening (DINO).
-- Linear probe vs LP→FT vs scratch; kNN retrieval with cosine similarity and precision@k.
-::::
+::: {.mustknow}
+::: {.mk}
+[1]{.mk-n} [Labels are the bottleneck, not images. Few labels and many weights: the network memorises. Diagnose with the train–test gap. **Split by specimen first, then augment** (training set only).]{.mk-t}
+:::
+::: {.mk}
+[2]{.mk-n} [An augmentation is a claim that the physics has that symmetry; apply it to image *and* mask. Not allowed: rotating an EBSD map, zoom when a length is the label, intensity jitter on quantitative contrast.]{.mk-t}
+:::
+::: {.mk}
+[3]{.mk-n} [Transfer: keep the backbone, new head. Few labels: freeze + linear probe. More labels: fine-tune with $\eta_\text{backbone}\ll\eta_\text{head}$ or LP → FT. Grey → 3 channels; mind BatchNorm.]{.mk-t}
+:::
+::: {.mk}
+[4]{.mk-n} [Synthetic data: exact labels by construction (label → image). It transfers when the generator spans the nuisance variation of real images; it fails on what the generator omits.]{.mk-t}
+:::
+::: {.mk}
+[5]{.mk-n} [Self-supervision: a pretext task whose labels come from the data itself. It uses the unlabelled in-domain images that a microscope produces in large numbers.]{.mk-t}
+:::
+::: {.mk}
+[6]{.mk-n} [SimCLR: two views, encoder $f$, projector $g$; $\ell_{i,j}=-\log\frac{\exp(s_{ij}/\tau)}{\sum_{k\neq i}\exp(s_{ik}/\tau)}$, chance level $\ln(2N-1)$. Keep $f$, discard $g$. The views define the invariances.]{.mk-t}
+:::
+::: {.mk}
+[7]{.mk-n} [Collapse (all inputs → one vector) is prevented by negatives (SimCLR), by a reconstruction target (MAE: 75 % of the patches masked), or by an EMA teacher (DINO, BYOL).]{.mk-t}
+:::
+::: {.mk}
+[8]{.mk-n} [Foundation models (DINOv2, CLIP, SAM): pretrained once, adapted by prompt, probe or fine-tuning. For EM: report zero-shot and fine-tuned results side by side (µSAM).]{.mk-t}
+:::
+::: {.mk}
+[9]{.mk-n} [Protocols: linear probe (few labels), fine-tune or LP → FT (more labels), from scratch (many). State the protocol and $N$ with every number; compare with a random-weight backbone.]{.mk-t}
+:::
+::: {.mk}
+[10]{.mk-n} [Retrieval: L2-normalise, rank by cosine similarity, score with precision@k. A 2-D map of an embedding is not evidence: colour it by nuisance, and trust the probe.]{.mk-t}
+:::
+:::
 
-:::: {.notes}
-- These mirror the written must-know list for Week 8 in the course exam document. The InfoNCE formula is on the InfoNCE slide: $\ell_{i,j}=-\log\frac{\exp(\mathrm{sim}(\mathbf{z}_i,\mathbf{z}_j)/\tau)}{\sum_{k\neq i}\exp(\mathrm{sim}(\mathbf{z}_i,\mathbf{z}_k)/\tau)}$.
-- Also on the written list: synthetic data transfer conditions, SAM/μSAM zero-shot vs fine-tuned reporting, embedding retrieval uses.
-- Typical exam questions: design the augmentation set for a given EM task and justify it; write the InfoNCE loss and explain $\tau$; interpret a label-efficiency plot; explain why zero-shot SAM numbers on EM data are not the method's performance.
-::::
+::: {.notes}
+- These ten statements are the exam scope of this week. The long version is in the must-know list of the course.
+- Each statement has its slide: 1 in Act 1 and on "Split first, then augment"; 2 in Act 2; 3 in Act 3; 4 in Act 4; 5, 6 and 7 in Act 5; 8, 9 and 10 in Act 6.
+- Typical exam tasks: decide for a given specimen and label which augmentations are allowed, with a reason (checkpoint of Act 2); find the leak in a described pipeline; choose a protocol for a given number of labels and write the two learning rates (checkpoint of Act 3); compute the chance level of the InfoNCE loss for a batch size and say what collapse is (checkpoint of Act 5); compute precision@k from a list of neighbours (checkpoint of Act 6).
+:::
+
+## Self-study this week
+
+::: {.columns}
+::: {.column width="60%"}
+**Notebook (Colab):** `notebooks/week08_embeddings_transfer.ipynb`: "Embeddings, linear probes, fine-tuning & self-supervision"
+
+1. Parts 1–3: a simulator, a pool without labels, a few real labels; a backbone and a head; supervised pretraining on the simulator.
+2. Parts 4–5: SimCLR on the pool without labels; PCA maps and nearest neighbours; **exercise 1: precision@k**.
+3. Parts 6–7: scratch, linear probe and fine-tuning against the number of labels; **exercise 2: read the curves**; frozen ImageNet features (optional).
+
+[About 90 to 120 minutes. A small synthetic data set (Voronoi grain maps), CPU only. Solutions are in the notebook.]{.muted}
+:::
+::: {.column width="40%"}
+[![](https://colab.research.google.com/assets/colab-badge.svg){width="420" fig-alt="Open in Colab"}](https://colab.research.google.com/github/ECLIPSE-Lab/public_presentations/blob/main/data_science_for_em/notebooks/week08_embeddings_transfer.ipynb)
+
+**Reading:** Goodfellow, Bengio and Courville, *Deep Learning*, sections 7.4 and 15.2 [@goodfellow2016deep]; Chen et al. on SimCLR [@chen2020simclr]; Yosinski et al. on transfer [@yosinski2014transferable]. EM examples: Rakowski et al. [@rakowski2024construction], Conrad and Narayan [@conrad2021cem500k], Archit et al. [@archit2025usam].
+:::
+:::
+
+::: {.notes}
+- The notebook follows the acts of the lecture on a small synthetic data set, grain maps of 32 × 32 pixels, so that it runs on a CPU: a simulator with exact labels (Act 4), a pool without labels and a SimCLR loop (Act 5), probes and retrieval (Act 6), and the three protocols against the number of labels. The task there: is a micrograph coarse-, medium- or fine-grained?
+- Exercise 1 asks for precision@k in three lines of NumPy. Exercise 2 is a discussion: read the curves and decide which protocol you would use for 10, 100 and 1 000 labels.
+- The lecture used real images from STEM-Bank-26. The code for all lecture experiments is in the course repository: `08_small_data_self_supervised/xp/prep/`.
+- The reading: section 7.4 of the Deep Learning book is on data set augmentation, section 15.2 on transfer learning. The SimCLR paper is short and clear. The three EM papers: a simulation pipeline for training data, a large unlabelled EM data set for pretraining, and Segment Anything for microscopy.
+:::
 
 ## Next week: unsupervised learning, autoencoders & latent spaces
 
-:::: {.incremental}
-- **Today:** representations *for* a downstream label. **Next:** structure when there is *no* label — phases in a spectrum image, patterns in 4D-STEM.
-- **Clustering:** k-means and Gaussian mixtures (EM algorithm).
-- **Autoencoders & VAEs:** the reconstruction family — denoising AEs, ELBO, reparameterisation, rVAE.
-- **Latent maps and how they mislead:** t-SNE/UMAP — today's "pretty map" warning, made precise.
-::::
+::: {.claim}
+Today the labels were few. Next week there are none: what can we learn from the images alone, and how far can we trust it?
+:::
 
-:::: {.notes}
-- Close the loop: MAE from today is an autoencoder with masking; next week starts from plain autoencoders and adds the probabilistic view (VAE).
-- The one point to land: an embedding is only as meaningful as the objective that shaped it — next week, embeddings shaped by reconstruction and likelihood instead of downstream labels.
-- Transition to the notebook: "Work through the notebook before Week 9 — especially the zoom-augmentation experiment."
-::::
+- **Clustering** an embedding: k-means and Gaussian mixtures; how many clusters?
+- **Autoencoders:** compress, then reconstruct; the bottleneck is the embedding.
+- **Variational autoencoders:** a latent space that you can sample and walk through.
+- **Reading a latent space:** which direction is physics, which is the detector?
+
+::: {.notes}
+- Bridge: today the unlabelled pool trained an encoder, and a few labels gave the names. In the DINOv2 figure, k-means on the tokens found the three regions of image B without any label. Next week starts there.
+- The masked autoencoder of Act 5 was a first autoencoder: hide, then reconstruct. Next week the bottleneck replaces the mask.
+- The question that stays: a cluster or a latent direction is a statement of the algorithm. It becomes a statement about the specimen only after a test. The map of Act 6, coloured by image, is the picture to remember.
+- Preparation: repeat PCA of Week 3 and the linear probe of today.
+:::
 
 <!-- BEGIN prev-next -->
 
@@ -794,83 +1331,132 @@ $$
 
 <!-- END prev-next -->
 
+
 ## Backup slides {visibility="uncounted"}
 
-Material cut from the lecture path for time — for questions and self-study.
+Material outside the 90-minute path, for questions and self-study.
 
-## Small data → fast overfitting {visibility="uncounted"}
+## The ladder in numbers {visibility="uncounted"}
 
-![Training and validation loss for a CNN trained from scratch on 50 EM images. Training loss falls monotonically; validation loss starts rising around epoch 40 — the model is memorising the training images, not learning to generalise. The gap is the overfitting region.](img/small_data_overfitting.png){width="68%"}
+::: {style="font-size: 0.82em"}
+| accuracy on image B (%), $N$ = | 6 | 12 | 24 | 48 | 96 | 192 | 384 | 1 354 |
+|--------------------------------------|-----|-----|-----|-----|-----|-----|-----|-----|
+| logistic regression on the pixels | 80.4 | 85.9 | 87.2 | 90.3 | 88.8 | 91.9 | 91.9 | 93.6 |
+| CNN from scratch | 85.9 | 88.8 | 91.7 | 95.1 | 94.7 | 96.4 | 96.5 | 97.6 |
+| CNN from scratch + augmentation | 89.9 | 93.0 | 94.5 | 95.9 | 96.9 | 97.0 | 96.9 | 97.2 |
+| random CNN, frozen + probe | 79.0 | 85.1 | 87.7 | 92.9 | 91.4 | 93.9 | 94.4 | 97.1 |
+| SimCLR, frozen + probe | 82.5 | 90.3 | 93.9 | 96.1 | 97.2 | 97.5 | 97.7 | 98.8 |
+| SimCLR, then fine-tuned | 90.7 | 95.7 | 96.8 | 97.2 | 97.7 | 97.6 | 97.7 | 97.7 |
+| simulation, then fine-tuned | 95.7 | 96.8 | 97.8 | 97.7 | 98.1 | 97.8 | 98.0 | 98.0 |
+| DINOv2, frozen + probe | 87.6 | 91.5 | 91.5 | 93.7 | 94.5 | 95.7 | 96.2 | 96.7 |
+| ImageNet stem, frozen + probe * | 88.3 | 94.0 | 96.5 | 98.4 | 98.6 | 99.0 | 98.9 | 99.1 |
+:::
 
-:::: {.notes}
-- Walk through the two curves: the model memorises 50 images in 40 epochs; validation loss then diverges as it fits per-image noise — detector vignetting, brightness drift, instrument-specific contrast.
-- The symptom is the train–val gap, not training loss. Training longer makes it worse.
-::::
+::: {.notes}
+- The means of the figure "The ladder", over 10 draws of the labelled columns. Simulation only, no real label: 96.2 %.
+- The standard deviations with 6 labels: from scratch 6.7; with augmentation 7.7; random probe 14.0; SimCLR probe 9.5; SimCLR fine-tuned 10.2; simulation fine-tuned 3.1; DINOv2 8.0. With all labels they are below 1.5 everywhere.
+- The star: the ResNet-18 input is a window of 32 × 32 samples at 30 pm, enlarged to 96 × 96 pixels. It covers the same 0.96 nm as the other patches, at a finer sampling. The other rows use 16 × 16 samples at 60 pm.
+- The patch CNN has 23 491 weights; the ResNet-18 stem that the probe uses has 9 536; DINOv2 ViT-S/14 has 22 056 576.
+:::
 
-## On-the-fly augmentation and label consistency {visibility="uncounted"}
+## SimCLR: four choices of views {visibility="uncounted"}
 
-![Label consistency: when a grain-boundary image is rotated 45°, the segmentation mask must be rotated by exactly the same 45°. Top row: original image, original mask, rotated image. Bottom row: correct — rotated mask (joint transform); wrong — un-rotated mask paired with the rotated image, producing misaligned ground truth.](img/label_consistency.png){width="80%"}
+::: {style="font-size: 0.82em"}
+| views (steps) | final loss | probe, 48 labels | rotated 45° | intensity ramp | noise | cosine: rotated | cosine: ramp | cosine: noise |
+|------------------------------------|------|------|------|------|------|------|------|------|
+| rotation, mirror, shift (4 000) | 3.30 | 96.1 % | 95.5 % | 86.6 % | 85.9 % | 0.64 | 0.32 | 0.84 |
+| + ramp, noise, blur (4 000) | 3.80 | 92.9 % | 61.6 % | 83.5 % | 90.8 % | 0.22 | 0.56 | 0.94 |
+| + ramp, noise, blur (12 000) | 3.82 | 92.7 % | 52.9 % | 84.4 % | 90.5 % | 0.10 | 0.57 | 0.93 |
+| rotation, mirror, shift, zoom (4 000) | 3.99 | 96.2 % | 85.9 % | 80.4 % | 82.9 % | | | |
+| random weights | | 92.9 % | 23.7 % | 74.3 % | 87.3 % | 0.01 | 0.46 | 0.80 |
+| trained with all labels, augmented | | | | | | 0.93 | 0.91 | 0.90 |
+:::
 
-:::: {.notes}
-- On-the-fly: a new random transform per batch — near-infinite effective dataset from 50 images. Offline: a fixed augmented set the network eventually memorises; only for expensive transforms.
-- Split by specimen first, then augment the training set only.
-::::
+::: {.claim}
+"Cosine": the mean cosine similarity between the embedding $\mathbf h$ of a test patch and of its changed copy. 1 means: the embedding ignores the change.
+:::
 
-## The transfer learning recipe: freeze → head → fine-tune {visibility="uncounted"}
+::: {.notes}
+- The full numbers behind the slide "The views are the labels".
+- The run with geometric views is the encoder of the lecture.
+- The two runs with intensity views: the embedding is more stable against noise and ramp, as the cosine shows. But it lost the rotation invariance in h, and the probe on plain patches is 3 points lower. A training three times longer changes nothing: the run is not under-trained. The loss stays higher, 3.8 against 3.3: with noise and blur in the views the pretext task is harder.
+- The loss acts on z, after the projector. We measured h. The SimCLR paper reports that h keeps information about the transformations that z has lost [@chen2020simclr].
+- The supervised encoder with augmentation is the most invariant in all three: 0.90 to 0.93. Labels plus augmentation force h itself to ignore the changes.
+- A caution: one seed per run. The differences of 30 to 40 points in the rotation column are far outside the spread of the probes; the differences of 1 to 3 points are not.
+:::
 
-![Three-stage transfer learning recipe. Stage 1: all backbone blocks frozen (grey); only the head (red) is trained at lr=1e-3. Stage 2: last backbone block unfrozen (orange) with low lr=1e-5; head continues at 1e-3. Stage 3: gradual unfreezing, depth-graded learning rates — early layers receive the smallest lr, late layers more, head the most.](img/transfer_recipe.png){width="88%"}
+## The simulator: one fixed value, or a range {visibility="uncounted"}
 
-:::: {.notes}
-- Head first, then top block, then deeper: the Yosinski depth curve made operational. Deepest layers are most domain-specific and adapt first; earliest layers are most general and are preserved longest.
-::::
+| parameter | "clean" | "with variation" |
+|---|---|---|
+| lattice constant | 0.38 nm | ± 5 % |
+| tilt of the lattice and the interface | 0° | ± 4° |
+| column width $\sigma$ | 60 pm | 45 to 85 pm |
+| substrate: corner / centre column | 1.0 / 0.12 | 0.8 to 1.2 / 0.03 to 0.25 |
+| film: corner / centre column | 0.45 / 0.35 | 0.30 to 0.60 / 0.20 to 0.50 |
+| intensity of a single column | exact | ± 8 % |
+| thickness of the film | 2.8 nm | 2.2 to 3.2 nm |
+| position of the interface | centre | 35 to 60 % of the width |
+| intensity ramp over the image | none | random direction, ± 15 % |
+| blur | none | $\sigma$ up to 24 pm |
+| noise level and background texture | none | 0.03 to 0.12, texture of 30 to 60 pm |
 
-## The sim-to-real gap {visibility="uncounted"}
+::: {.notes}
+- The model is in `xp/prep/small8.py`, function `simulate`. A Gaussian for each column on a smooth background; three zones along one axis.
+- "+ noise" uses the fixed values of the left column and a fixed noise level of 0.06.
+- The labels come from the column finder of Week 5, run on the simulated image: a candidate within 60 pm of a placed column gets its class; all other candidates are "no column".
+- What the model does not contain: probe tails, channelling, thermal diffuse scattering, scan distortion, steps at the interface, intermixing, defects. The 96 % on the real image says that for this task they do not matter much. For another task they may.
+- For a real project: a multislice simulation of the known structure, with the same idea of random nuisance parameters.
+:::
 
-![Three panels showing the sim-to-real challenge. Left: synthetic training image (clean, regular grains, no scan artefacts). Centre: real SEM image with scan distortion, vignette, and contrast drift relative to the synthetic distribution. Right: U-Net prediction — grain topology is correctly identified despite the gap, because topology is the task-relevant invariant.](img/sim_to_real_gap.png){width="85%"}
+## In-domain pretraining at scale {visibility="uncounted"}
 
-:::: {.notes}
-- The gap is statistical: contrast, noise, spatial-frequency content and scan artefacts differ between generator and instrument. For grain topology the prediction survives; for anything more subtle expect the gap to hurt.
-::::
+![Self-supervised pretraining on CEM500k, then fine-tuning on task data. From Kazimi, Ruzaeva & Sandfeld 2024 [@kazimi2024ssl].](img/emssl_fig1_pipeline.png){width="78%" fig-alt="A diagram with two stages: a network is pretrained on a large set of unlabelled electron microscopy images, and then fine-tuned for segmentation, denoising and super-resolution"}
 
-## The sim-to-real gap: a failure scenario {visibility="uncounted"}
+::: {.notes}
+- Our pool has 86 images. The same idea at a larger scale: CEM500k, about 500 000 unlabelled cellular EM images from many projects [@conrad2021cem500k]. Its authors found that self-supervised pretraining on these in-domain images gave better backbones for EM segmentation than pretraining on ImageNet.
+- Kazimi and co-workers pretrain on CEM500k and fine-tune for segmentation, denoising and super-resolution [@kazimi2024ssl]. Their pretext task is adversarial, neither SimCLR nor MAE. The family matters less than the principle: use the unlabelled images of your own domain.
+- For materials EM there is no pool of this kind yet that everybody uses. STEM-Bank-26 is a step [@hollyer2026stembank].
+:::
 
-:::: {.incremental}
-- **Scenario:** a CNN trained on Voronoi images to detect grain triple junctions: 96 % on held-out synthetic data, 61 % on real SEM.
-- **Differential diagnosis:**
-  1. **Geometry gap:** rolled, elongated real grains vs convex equiaxed Voronoi grains.
-  2. **Missing artefacts:** charging streaks, contamination spots that look like triple junctions.
-  3. **Contrast gap:** real grains have sub-grain channelling contrast.
-  4. **Synthetic-style shortcut:** the model learned Voronoi boundary-width regularities.
-- **The fix is not "more synthetic data"** — add realistic rendering + fine-tune on 10–20 real images.
-::::
+## Active learning: which column do you label next? {visibility="uncounted"}
 
-:::: {.notes}
-- Distinguish causes experimentally: test on an equiaxed real subset (geometry); mask or simulate artefacts; add grain-interior texture; Grad-CAM for the boundary-width shortcut.
-- Callback to Week 4 leakage: the same failure mode (a spurious, perfectly predictive training feature) in a new context.
-::::
+::: {.columns}
+::: {.column width="50%"}
+1. **Seed** with 10 to 20 random labels.
+2. **Score** all unlabelled samples by the uncertainty of the model.
+3. **Query** the most uncertain *and* most different ones; a person labels them.
+4. **Retrain**, and repeat.
+:::
+::: {.column width="50%"}
+![Random labelling (left) against active labelling (right): the same number of labels, placed near the decision boundary. Schematic.](img/active_learning_teaser.png){width="100%" fig-alt="Two scatter plots of two classes with a decision boundary. Left: the labelled points are spread at random. Right: the labelled points lie near the boundary."}
+:::
+:::
 
-## The complete small-data EM workflow {visibility="uncounted"}
+::: {.notes}
+- Not measured in this lecture; a schematic. Active learning fits when labels are the bottleneck and images are not.
+- Uncertainty: the largest entropy or the smallest margin between the two best classes. Diversity: points far from all labelled points in the embedding; the retrieval of Act 6 gives the distances.
+- Two traps. With no labels the uncertainty means nothing: seed at random first. And a batch chosen by uncertainty alone is often a tight group of near-identical hard cases.
+- Our own result gives a reason to be careful: the ten random draws of six labels gave 69 to 93 %. Which columns you label matters; a good choice can save labels, and it is not guaranteed.
+- The course comes back to active learning with Gaussian processes in a later week.
+:::
 
-![Complete small-data EM workflow diagram. The labelled EM data (20–200 images) feeds augmentation and transfer learning in parallel; synthetic data feeds domain adaptation; all three converge on a fine-tuned model. The active learning loop (dotted arrow, bottom) queries the fine-tuned model for the most uncertain unlabelled images, sends them to expert annotation, and grows the labelled pool.](img/small_data_workflow.png){width="85%"}
+## A workflow: 30 labelled images, 5 000 without labels {visibility="uncounted"}
 
-:::: {.notes}
-- Self-supervised pretraining plugs into the transfer leg: it replaces the ImageNet backbone by one pretrained on your own unlabelled micrographs.
-::::
+0. **Split first,** by specimen and session; find duplicates with retrieval. Set the test images aside.
+1. **Backbone:** a frozen general model (DINOv2, µSAM), self-supervision on the 5 000 images, or pretraining on simulations.
+2. **Diagnose:** nearest neighbours, precision@k, a probe for the nuisance; compare with random weights.
+3. **Adapt:** a linear probe first; fine-tune with two learning rates only if it beats the probe. Augment by the physics.
+4. **Spend labels well:** click-based annotation, active learning; repeat 3 and 4.
+5. **Report:** test on held-out specimens; protocol and $N$ with every number.
 
-## Validation in the small-data regime {visibility="uncounted"}
+::: {.notes}
+- Every step is one part of today: step 0 is the leak slide of Act 2, step 1 is Acts 3 to 5, step 2 and step 5 are Act 6, step 3 is Acts 2 and 3.
+- The architectures of Week 7 do not change. What changes is how we initialise and train them.
+- For a miniproject with your own data: follow these steps, and write down the result of each one.
+:::
 
-:::: {.incremental}
-- **Group by specimen, not by crop:** otherwise the model memorises specimen identity (vignette, brightness baseline, session contrast).
-- **Protocol:** `GroupKFold(n_splits=5).split(X, y, groups=specimen_ids)` — the Week 4 lesson.
-- **Augmentation leakage:** augmenting before splitting puts rotated copies of training images in the test set. **Split first, then augment.**
-- **Honest consequence:** grouped splits give *lower and noisier* numbers — with 5 specimens the test set is 2 specimens. The variance is information.
-::::
-
-:::: {.notes}
-- With only 50 images, one leaked specimen can inflate accuracy by 15–20 percentage points.
-::::
-
-## References
+## References {.scrollable}
 
 ::: {#refs}
 :::
